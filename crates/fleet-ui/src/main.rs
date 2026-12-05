@@ -32,6 +32,7 @@ impl CliTheme {
 #[derive(Parser, Debug)]
 #[command(
     name = "a440mux",
+    version,
     about = "Modern multi-host SSH fleet terminal powered by libghostty-vt"
 )]
 struct Cli {

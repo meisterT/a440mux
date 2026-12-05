@@ -41,3 +41,7 @@ pollster = "0.4"
 dirs = "6"
 clap = { version = "4", features = ["derive"] }
 arboard = "3"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

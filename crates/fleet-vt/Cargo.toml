@@ -1,0 +1,10 @@
+[package]
+name = "fleet-vt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe Rust wrapper around libghostty-vt with OSC 133 and heuristic prompt tracking"
+
+[dependencies]
+ghostty-vt-sys.workspace = true
+thiserror.workspace = true

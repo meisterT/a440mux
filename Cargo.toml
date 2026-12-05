@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ghostty-vt-sys",
+    "crates/fleet-vt",
+    "crates/fleet-transport",
+    "crates/fleet-inventory",
+    "crates/fleet-core",
+    "crates/fleet-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+ghostty-vt-sys = { path = "crates/ghostty-vt-sys" }
+fleet-vt = { path = "crates/fleet-vt" }
+fleet-transport = { path = "crates/fleet-transport" }
+fleet-inventory = { path = "crates/fleet-inventory" }
+fleet-core = { path = "crates/fleet-core" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+async-trait = "0.1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+regex = "1"
+zeroize = { version = "1.8", features = ["derive"] }
+russh = "0.51"
+portable-pty = "0.9"
+wgpu = "24"
+winit = "0.30"
+cosmic-text = "0.13"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+dirs = "6"
+clap = { version = "4", features = ["derive"] }
+arboard = "3"

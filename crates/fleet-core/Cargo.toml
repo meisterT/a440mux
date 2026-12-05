@@ -1,0 +1,17 @@
+[package]
+name = "fleet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fleet session manager, broadcast router, scrollback search, and inline diff engine"
+
+[dependencies]
+fleet-inventory.workspace = true
+fleet-transport.workspace = true
+fleet-vt.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

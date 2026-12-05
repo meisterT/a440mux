@@ -1,0 +1,15 @@
+[package]
+name = "fleet-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pluggable async transport layer (russh SSH, ssh_config, known_hosts, local PTY, mock server)"
+
+[dependencies]
+async-trait.workspace = true
+dirs.workspace = true
+portable-pty.workspace = true
+russh.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zeroize.workspace = true

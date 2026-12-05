@@ -1,0 +1,11 @@
+[package]
+name = "fleet-inventory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SSH config and Ansible INI host inventory loaders"
+
+[dependencies]
+dirs.workspace = true
+fleet-transport.workspace = true
+thiserror.workspace = true

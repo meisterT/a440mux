@@ -1,0 +1,427 @@
+//! OpenSSH `~/.ssh/config` parser with wildcard matching and ProxyJump support.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostBlock {
+    pub patterns: Vec<String>,
+    pub hostname: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_files: Vec<PathBuf>,
+    pub proxy_jump: Option<String>,
+    pub forward_agent: Option<bool>,
+    pub server_alive_interval: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedHost {
+    pub alias: String,
+    pub hostname: String,
+    pub user: String,
+    pub port: u16,
+    pub identity_files: Vec<PathBuf>,
+    pub proxy_jump: Vec<String>,
+    pub forward_agent: bool,
+    pub server_alive_interval: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SshConfig {
+    pub blocks: Vec<HostBlock>,
+}
+
+impl SshConfig {
+    pub fn load_default() -> Self {
+        let Some(home) = dirs::home_dir() else {
+            return Self::default();
+        };
+        let path = home.join(".ssh").join("config");
+        Self::load_from_path(&path).unwrap_or_default()
+    }
+
+    pub fn load_from_path(path: &Path) -> std::io::Result<Self> {
+        let mut blocks = Vec::new();
+        Self::load_into(path, 0, &mut blocks)?;
+        Ok(Self { blocks })
+    }
+
+    fn load_into(path: &Path, depth: usize, blocks: &mut Vec<HostBlock>) -> std::io::Result<()> {
+        if depth > 4 {
+            return Ok(());
+        }
+        let content = std::fs::read_to_string(path)?;
+        let base_dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::parse_into(&content, Some(&base_dir), depth, blocks);
+        Ok(())
+    }
+
+    pub fn parse(input: &str) -> Self {
+        let mut blocks: Vec<HostBlock> = Vec::new();
+        Self::parse_into(input, None, 0, &mut blocks);
+        Self { blocks }
+    }
+
+    fn parse_into(
+        input: &str,
+        include_base: Option<&Path>,
+        depth: usize,
+        blocks: &mut Vec<HostBlock>,
+    ) {
+        let mut current: Option<HostBlock> = None;
+
+        for raw_line in input.lines() {
+            let line = strip_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+
+            let Some((key, val)) = split_kv(line) else {
+                continue;
+            };
+            let key_lower = key.to_ascii_lowercase();
+
+            if key_lower == "include" {
+                if let Some(base) = include_base {
+                    if let Some(block) = current.take() {
+                        blocks.push(block);
+                    }
+                    for pat in val.split_whitespace() {
+                        let expanded = if pat.starts_with('~') {
+                            expand_tilde(pat)
+                        } else {
+                            let p = Path::new(pat);
+                            if p.is_absolute() {
+                                p.to_path_buf()
+                            } else {
+                                base.join(p)
+                            }
+                        };
+                        for inc_path in expand_include_glob(&expanded) {
+                            let _ = Self::load_into(&inc_path, depth + 1, blocks);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if key_lower == "host" {
+                if let Some(block) = current.take() {
+                    blocks.push(block);
+                }
+                let patterns = val.split_whitespace().map(|s| s.to_string()).collect();
+                current = Some(HostBlock {
+                    patterns,
+                    ..Default::default()
+                });
+                continue;
+            }
+
+            // Options before any `Host` line apply to `*`
+            let block = current.get_or_insert_with(|| HostBlock {
+                patterns: vec!["*".to_string()],
+                ..Default::default()
+            });
+
+            match key_lower.as_str() {
+                "hostname" => {
+                    if block.hostname.is_none() {
+                        block.hostname = Some(val.to_string());
+                    }
+                }
+                "user" => {
+                    if block.user.is_none() {
+                        block.user = Some(val.to_string());
+                    }
+                }
+                "port" => {
+                    if block.port.is_none() {
+                        if let Ok(p) = val.parse::<u16>() {
+                            block.port = Some(p);
+                        }
+                    }
+                }
+                "identityfile" => {
+                    block.identity_files.push(expand_tilde(val));
+                }
+                "proxyjump" => {
+                    // Preserve `"none"` on the HostBlock so OpenSSH first-match-wins prevents
+                    // falling through to a wildcard `Host * / ProxyJump bastion` self-loop!
+                    if block.proxy_jump.is_none() {
+                        block.proxy_jump = Some(val.to_string());
+                    }
+                }
+                "forwardagent" => {
+                    if block.forward_agent.is_none() {
+                        block.forward_agent = Some(val.eq_ignore_ascii_case("yes"));
+                    }
+                }
+                "serveraliveinterval" => {
+                    if block.server_alive_interval.is_none() {
+                        if let Ok(secs) = val.parse::<u64>() {
+                            block.server_alive_interval = Some(secs);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(block) = current {
+            blocks.push(block);
+        }
+    }
+
+    /// Resolve a host alias using OpenSSH first-match-wins semantics.
+    pub fn resolve(&self, alias: &str) -> ResolvedHost {
+        let mut hostname: Option<String> = None;
+        let mut user: Option<String> = None;
+        let mut port: Option<u16> = None;
+        let mut identity_files: Vec<PathBuf> = Vec::new();
+        let mut proxy_jump: Option<String> = None;
+        let mut forward_agent: Option<bool> = None;
+        let mut server_alive_interval: Option<u64> = None;
+
+        for block in &self.blocks {
+            if !patterns_match(&block.patterns, alias) {
+                continue;
+            }
+            if hostname.is_none() {
+                hostname = block.hostname.clone();
+            }
+            if user.is_none() {
+                user = block.user.clone();
+            }
+            if port.is_none() {
+                port = block.port;
+            }
+            identity_files.extend(block.identity_files.iter().cloned());
+            if proxy_jump.is_none() {
+                proxy_jump = block.proxy_jump.clone();
+            }
+            if forward_agent.is_none() {
+                forward_agent = block.forward_agent;
+            }
+            if server_alive_interval.is_none() {
+                server_alive_interval = block.server_alive_interval;
+            }
+        }
+
+        let default_user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "root".to_string());
+        let resolved_user = user.unwrap_or(default_user);
+        let resolved_port = port.unwrap_or(22);
+        let resolved_hostname = hostname
+            .unwrap_or_else(|| alias.to_string())
+            .replace("%h", alias)
+            .replace("%p", &resolved_port.to_string())
+            .replace("%r", &resolved_user);
+
+        let jumps = proxy_jump
+            .filter(|pj| !pj.eq_ignore_ascii_case("none"))
+            .map(|pj| {
+                pj.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        ResolvedHost {
+            alias: alias.to_string(),
+            hostname: resolved_hostname,
+            user: resolved_user,
+            port: resolved_port,
+            identity_files,
+            proxy_jump: jumps,
+            forward_agent: forward_agent.unwrap_or(false),
+            server_alive_interval: server_alive_interval.unwrap_or(30),
+        }
+    }
+
+    /// Return all concrete (non-wildcard, non-negated) host aliases declared in the config.
+    pub fn list_concrete_hosts(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for block in &self.blocks {
+            for pat in &block.patterns {
+                if !pat.contains('*') && !pat.contains('?') && !pat.starts_with('!') {
+                    if !out.contains(pat) {
+                        out.push(pat.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn split_kv(line: &str) -> Option<(&str, &str)> {
+    let mut split_idx = None;
+    for (idx, ch) in line.char_indices() {
+        if ch.is_whitespace() || ch == '=' {
+            split_idx = Some(idx);
+            break;
+        }
+    }
+    let idx = split_idx?;
+    let key = &line[..idx];
+    let rest = line[idx..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+    let val = rest.trim().trim_matches('"');
+    if key.is_empty() || val.is_empty() {
+        return None;
+    }
+    Some((key, val))
+}
+
+fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
+    }
+    if let Some(stripped) = path.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(stripped);
+        }
+    }
+    PathBuf::from(path)
+}
+
+fn expand_include_glob(pattern_path: &Path) -> Vec<PathBuf> {
+    let Some(file_pat) = pattern_path.file_name().and_then(|f| f.to_str()) else {
+        return Vec::new();
+    };
+    if !file_pat.contains('*') && !file_pat.contains('?') {
+        return if pattern_path.is_file() {
+            vec![pattern_path.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+    }
+    let Some(parent) = pattern_path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut matched: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| wildcard_match(file_pat, n))
+        })
+        .collect();
+    matched.sort();
+    matched
+}
+
+fn patterns_match(patterns: &[String], host: &str) -> bool {
+    let mut matched_positive = false;
+    for pat in patterns {
+        if let Some(neg) = pat.strip_prefix('!') {
+            if wildcard_match(neg, host) {
+                return false;
+            }
+        } else if wildcard_match(pat, host) {
+            matched_positive = true;
+        }
+    }
+    matched_positive
+}
+
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_wildcards_proxyjump_and_first_match_wins() {
+        let cfg = SshConfig::parse(
+            r#"
+            # Prod web cluster
+            Host web-* !web-canary
+                User deploy
+                Port 2222
+                ProxyJump bastion.internal,jump2.internal
+                IdentityFile ~/.ssh/id_prod
+
+            Host web-01
+                HostName 10.0.1.11
+                User override_ignored_because_first_wins
+
+            Host bastion.internal
+                ProxyJump none
+
+            Host *
+                User fallback
+                ProxyJump bastion.internal
+                ServerAliveInterval 15
+            "#,
+        );
+
+        let web01 = cfg.resolve("web-01");
+        assert_eq!(web01.hostname, "10.0.1.11");
+        assert_eq!(web01.user, "deploy");
+        assert_eq!(web01.port, 2222);
+        assert_eq!(web01.proxy_jump, vec!["bastion.internal", "jump2.internal"]);
+        assert_eq!(web01.server_alive_interval, 15);
+        assert_eq!(web01.identity_files.len(), 1);
+
+        let bastion = cfg.resolve("bastion.internal");
+        assert!(bastion.proxy_jump.is_empty());
+
+        let canary = cfg.resolve("web-canary");
+        assert_eq!(canary.user, "fallback");
+        assert_eq!(canary.port, 22);
+        assert_eq!(canary.proxy_jump, vec!["bastion.internal"]);
+
+        assert_eq!(cfg.list_concrete_hosts(), vec!["web-01", "bastion.internal"]);
+    }
+}

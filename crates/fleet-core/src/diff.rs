@@ -14,11 +14,9 @@ static RE_ISO_TS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_IPV4: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
-static RE_PID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?:pid[=:\s]+)(\d+)\b").unwrap());
-static RE_SHELL_PROMPT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^[^\s@]+@[^\s:]+:[^\s$#%>]*[$#%>]\s*").unwrap()
-});
+static RE_PID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:pid[=:\s]+)(\d+)\b").unwrap());
+static RE_SHELL_PROMPT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[^\s@]+@[^\s:]+:[^\s$#%>]*[$#%>]\s*").unwrap());
 
 /// Extract a rendered terminal row's visible text, skipping wide-char spacer cells.
 pub fn row_to_string(row: &RenderedRow) -> String {
@@ -40,10 +38,12 @@ fn strip_host_token(mut s: String, host: &str) -> String {
     if !host.is_empty() {
         s = s.replace(host, "<HOST>");
     }
-    if let Some(short) = host.split('.').next() {
-        if short.len() >= 3 && short != host && !short.chars().all(|c| c.is_ascii_digit()) {
-            s = s.replace(short, "<HOST>");
-        }
+    if let Some(short) = host.split('.').next()
+        && short.len() >= 3
+        && short != host
+        && !short.chars().all(|c| c.is_ascii_digit())
+    {
+        s = s.replace(short, "<HOST>");
     }
     s
 }
@@ -255,7 +255,7 @@ pub fn compute_viewport_diff(
                 .into_iter()
                 .map(|(norm_s, (c, raw_s))| (norm_s, c, raw_s))
                 .collect();
-            ranked.sort_by(|a, b| b.1.cmp(&a.1));
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
             let top = ranked[0];
             let second_count = ranked.get(1).map(|r| r.1).unwrap_or(0);
             // Pick unique plurality (count >= 2 and strictly ahead of runner-up); otherwise fall back to focused REF

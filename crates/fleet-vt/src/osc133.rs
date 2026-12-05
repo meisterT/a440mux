@@ -85,10 +85,8 @@ impl Osc133Tracker {
                             }
                         }
                     }
-                    b if b >= 0x20 => {
-                        if self.line_buf.len() < 256 {
-                            self.line_buf.push(b);
-                        }
+                    b if b >= 0x20 && self.line_buf.len() < 256 => {
+                        self.line_buf.push(b);
                     }
                     _ => {}
                 },
@@ -183,10 +181,10 @@ impl Osc133Tracker {
             "D" => {
                 self.integration.phase = CommandPhase::Prompt;
                 self.integration.waiting_for_password = false;
-                if let Some(code_str) = parts.next() {
-                    if let Ok(code) = code_str.trim().parse::<i32>() {
-                        self.integration.last_exit_code = Some(code);
-                    }
+                if let Some(code_str) = parts.next()
+                    && let Ok(code) = code_str.trim().parse::<i32>()
+                {
+                    self.integration.last_exit_code = Some(code);
                 }
             }
             _ => {}

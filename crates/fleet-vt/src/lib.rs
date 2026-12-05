@@ -176,6 +176,8 @@ pub struct Terminal {
     row_cells: sys::GhosttyRenderStateRowCells,
     key_encoder: sys::GhosttyKeyEncoder,
     key_event: sys::GhosttyKeyEvent,
+    // Boxed so the Vec's address stays pinned on the heap while passed as FFI userdata.
+    #[allow(clippy::box_collection)]
     pty_replies: Box<Vec<Vec<u8>>>,
     osc133: Osc133Tracker,
     default_fg: Rgb,
@@ -207,7 +209,10 @@ impl Terminal {
         let mut key_event: sys::GhosttyKeyEvent = ptr::null_mut();
 
         unsafe {
-            if let Err(e) = check(sys::ghostty_render_state_new(ptr::null(), &mut render_state)) {
+            if let Err(e) = check(sys::ghostty_render_state_new(
+                ptr::null(),
+                &mut render_state,
+            )) {
                 sys::ghostty_terminal_free(raw);
                 return Err(e);
             }
@@ -249,7 +254,7 @@ impl Terminal {
         let default_bg = Rgb::new(0x1a, 0x1b, 0x26);
         let default_cursor = Rgb::new(0x7a, 0xa2, 0xf7);
 
-        let mut pty_replies: Box<Vec<Vec<u8>>> = Box::new(Vec::new());
+        let mut pty_replies: Box<Vec<Vec<u8>>> = Box::default();
         unsafe {
             let userdata_ptr: *mut Vec<Vec<u8>> = &mut *pty_replies;
             let _ = sys::ghostty_terminal_set(
@@ -491,10 +496,12 @@ impl Terminal {
     /// Format the full active screen + scrollback as plain UTF-8 text.
     pub fn plain_text(&self, unwrap: bool) -> Result<String, VtError> {
         let mut formatter: sys::GhosttyFormatter = ptr::null_mut();
-        let mut opts = sys::GhosttyFormatterTerminalOptions::default();
-        opts.emit = sys::GHOSTTY_FORMATTER_FORMAT_PLAIN;
-        opts.unwrap = unwrap;
-        opts.trim = true;
+        let opts = sys::GhosttyFormatterTerminalOptions {
+            emit: sys::GHOSTTY_FORMATTER_FORMAT_PLAIN,
+            unwrap,
+            trim: true,
+            ..Default::default()
+        };
 
         unsafe {
             check(sys::ghostty_formatter_terminal_new(
@@ -527,7 +534,10 @@ impl Terminal {
     /// Update the incremental render state from the terminal and extract a renderable snapshot.
     pub fn snapshot(&mut self) -> Result<RenderSnapshot, VtError> {
         unsafe {
-            check(sys::ghostty_render_state_update(self.render_state, self.raw))?;
+            check(sys::ghostty_render_state_update(
+                self.render_state,
+                self.raw,
+            ))?;
 
             let mut cols: u16 = 0;
             let mut rows: u16 = 0;
@@ -871,8 +881,16 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         unsafe {
-            let _ = sys::ghostty_terminal_set(self.raw, sys::GHOSTTY_TERMINAL_OPT_WRITE_PTY, ptr::null());
-            let _ = sys::ghostty_terminal_set(self.raw, sys::GHOSTTY_TERMINAL_OPT_USERDATA, ptr::null());
+            let _ = sys::ghostty_terminal_set(
+                self.raw,
+                sys::GHOSTTY_TERMINAL_OPT_WRITE_PTY,
+                ptr::null(),
+            );
+            let _ = sys::ghostty_terminal_set(
+                self.raw,
+                sys::GHOSTTY_TERMINAL_OPT_USERDATA,
+                ptr::null(),
+            );
             sys::ghostty_key_event_free(self.key_event);
             sys::ghostty_key_encoder_free(self.key_encoder);
             sys::ghostty_render_state_row_cells_free(self.row_cells);
@@ -906,7 +924,10 @@ mod tests {
     fn reflows_on_resize() {
         let mut term = Terminal::new(20, 6, 100).unwrap();
         term.write_bytes(b"0123456789abcdefghij");
-        assert_eq!(term.plain_text(false).unwrap().trim(), "0123456789abcdefghij");
+        assert_eq!(
+            term.plain_text(false).unwrap().trim(),
+            "0123456789abcdefghij"
+        );
 
         // Shrink to 10 cols -> wraps into 2 lines
         term.resize(10, 6, 8, 16).unwrap();

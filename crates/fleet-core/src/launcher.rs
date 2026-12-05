@@ -59,11 +59,8 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         if qi >= q_chars.len() {
             break;
         }
-        let is_boundary = ci == 0
-            || matches!(
-                c_chars[ci - 1],
-                ' ' | '-' | '_' | '.' | '/' | ':' | '@'
-            );
+        let is_boundary =
+            ci == 0 || matches!(c_chars[ci - 1], ' ' | '-' | '_' | '.' | '/' | ':' | '@');
         if ch == q_chars[qi] && (prev_matched || is_boundary) {
             qi += 1;
             score += if is_boundary { 20 } else { 15 };
@@ -183,15 +180,15 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
     }
 
     // 3. `connect <host>`
-    if let Some(host_alias) = q.strip_prefix("connect ").map(str::trim) {
-        if !host_alias.is_empty() {
-            items.push(LauncherItem {
-                label: format!("Connect '{host_alias}'"),
-                detail: "Resolve via ~/.ssh/config".to_string(),
-                score: 1800,
-                action: LauncherAction::ConnectNewHost(host_alias.to_string()),
-            });
-        }
+    if let Some(host_alias) = q.strip_prefix("connect ").map(str::trim)
+        && !host_alias.is_empty()
+    {
+        items.push(LauncherItem {
+            label: format!("Connect '{host_alias}'"),
+            detail: "Resolve via ~/.ssh/config".to_string(),
+            score: 1800,
+            action: LauncherAction::ConnectNewHost(host_alias.to_string()),
+        });
     }
 
     // 4. Active hosts
@@ -203,8 +200,8 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
             s.host.tags.join(" ")
         );
         if let Some(score) = fuzzy_score(q, &hay) {
-            let is_local = s.host.hostname == "127.0.0.1"
-                && s.host.tags.iter().any(|t| t == "local");
+            let is_local =
+                s.host.hostname == "127.0.0.1" && s.host.tags.iter().any(|t| t == "local");
             let detail = if is_local {
                 format!("local shell · {}", s.connection_state().label())
             } else {
@@ -227,13 +224,48 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
 
     // 5. High-value actions (destructive/close actions sorted last)
     let actions = [
-        ("Keyboard Shortcuts & Help", "F1 / Ctrl+Shift+?", 0, LauncherAction::ShowHelp),
-        ("Toggle Inline Diff Highlight", "Ctrl+Shift+D", 0, LauncherAction::ToggleInlineDiff),
-        ("Toggle Diff Normalization", "Ctrl+Shift+N", 0, LauncherAction::ToggleNormalize),
-        ("Toggle Tokyo Dark / Tokyo Day", "Ctrl+Shift+T", 0, LauncherAction::ToggleTheme),
-        ("Reconnect Disconnected Hosts", "Ctrl+Shift+R", 0, LauncherAction::ReconnectTargets),
-        ("Force Reconnect Focused Host", "Restart focused shell", -15, LauncherAction::ForceReconnectFocused),
-        ("Close Focused Pane", "Ctrl+Shift+W", -20, LauncherAction::CloseFocusedPane),
+        (
+            "Keyboard Shortcuts & Help",
+            "F1 / Ctrl+Shift+?",
+            0,
+            LauncherAction::ShowHelp,
+        ),
+        (
+            "Toggle Inline Diff Highlight",
+            "Ctrl+Shift+D",
+            0,
+            LauncherAction::ToggleInlineDiff,
+        ),
+        (
+            "Toggle Diff Normalization",
+            "Ctrl+Shift+N",
+            0,
+            LauncherAction::ToggleNormalize,
+        ),
+        (
+            "Toggle Tokyo Dark / Tokyo Day",
+            "Ctrl+Shift+T",
+            0,
+            LauncherAction::ToggleTheme,
+        ),
+        (
+            "Reconnect Disconnected Hosts",
+            "Ctrl+Shift+R",
+            0,
+            LauncherAction::ReconnectTargets,
+        ),
+        (
+            "Force Reconnect Focused Host",
+            "Restart focused shell",
+            -15,
+            LauncherAction::ForceReconnectFocused,
+        ),
+        (
+            "Close Focused Pane",
+            "Ctrl+Shift+W",
+            -20,
+            LauncherAction::CloseFocusedPane,
+        ),
     ];
 
     for (label, detail, bias, action) in actions {
@@ -248,10 +280,7 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
     }
 
     items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
-    if items.is_empty()
-        && !q.is_empty()
-        && !q.starts_with('@')
-        && !q.contains(char::is_whitespace)
+    if items.is_empty() && !q.is_empty() && !q.starts_with('@') && !q.contains(char::is_whitespace)
     {
         items.push(LauncherItem {
             label: format!("Connect '{q}'"),

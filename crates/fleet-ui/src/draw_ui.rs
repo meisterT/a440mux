@@ -90,7 +90,14 @@ impl FleetApp {
         let pane_snaps: Vec<(PaneLayout, Option<RenderSnapshot>)> = layout
             .panes
             .iter()
-            .map(|&pane| (pane, self.fleet.session(pane.session_id).and_then(|s| s.snapshot())))
+            .map(|&pane| {
+                (
+                    pane,
+                    self.fleet
+                        .session(pane.session_id)
+                        .and_then(|s| s.snapshot()),
+                )
+            })
             .collect();
 
         // Unified fleet-wide viewport diff across connected, non-scrolled sessions (up to 64)
@@ -127,9 +134,7 @@ impl FleetApp {
                     .iter()
                     .filter_map(|&sid| {
                         let s = self.fleet.session(sid)?;
-                        let snap = visible_snaps
-                            .get(&sid)
-                            .or_else(|| extra_map.get(&sid))?;
+                        let snap = visible_snaps.get(&sid).or_else(|| extra_map.get(&sid))?;
                         Some(PaneLines {
                             session_id: sid,
                             alias: s.host.alias.as_str(),
@@ -146,7 +151,7 @@ impl FleetApp {
                 any_diff_rows = vp.any_diff_rows;
                 any_tie_fallback = vp.any_tie_fallback;
                 self.visible_outlier_ids = vp.outlier_ids;
-                for (sid, pd) in diff_ids.into_iter().zip(vp.per_pane.into_iter()) {
+                for (sid, pd) in diff_ids.into_iter().zip(vp.per_pane) {
                     if pd.diff_row_count > 0 {
                         self.pane_diff_counts.insert(sid, pd.diff_row_count);
                     }
@@ -277,7 +282,11 @@ impl FleetApp {
                     r.y + 1.0,
                     r.x + r.w - 2.0,
                     label,
-                    if active { t.pill_active_fg } else { t.text_secondary },
+                    if active {
+                        t.pill_active_fg
+                    } else {
+                        t.text_secondary
+                    },
                     active,
                     FONT_MD,
                 );
@@ -293,7 +302,10 @@ impl FleetApp {
         // Right-aligned Broadcast Scope pill (calm sentence case)
         let total = self.fleet.sessions.len();
         let visible_ids: BTreeSet<SessionId> = layout.panes.iter().map(|p| p.session_id).collect();
-        let off_screen = targets.iter().filter(|id| !visible_ids.contains(id)).count();
+        let off_screen = targets
+            .iter()
+            .filter(|id| !visible_ids.contains(id))
+            .count();
         let off_note = if off_screen > 0 {
             format!(" · {off_screen} off-screen")
         } else {
@@ -385,8 +397,16 @@ impl FleetApp {
         if total > 1 {
             hud_pills.push((
                 "Diff".to_string(),
-                if self.inline_diff { t.diff_badge_bg } else { t.pill_bg },
-                if self.inline_diff { t.badge_fg } else { t.text_secondary },
+                if self.inline_diff {
+                    t.diff_badge_bg
+                } else {
+                    t.pill_bg
+                },
+                if self.inline_diff {
+                    t.badge_fg
+                } else {
+                    t.text_secondary
+                },
                 HudAction::ToggleInlineDiff,
             ));
             let outlier_count = vp_diff.outlier_ids.len();
@@ -414,7 +434,18 @@ impl FleetApp {
                     w: pw,
                     h: 22.0,
                 };
-                self.draw_hud_button(r, R_CTRL, &label, bg, fg, 2.5, FONT_MD, action, modal_open, hover_delta);
+                self.draw_hud_button(
+                    r,
+                    R_CTRL,
+                    &label,
+                    bg,
+                    fg,
+                    2.5,
+                    FONT_MD,
+                    action,
+                    modal_open,
+                    hover_delta,
+                );
                 pill_x += pw + 6.0;
             }
         }
@@ -459,10 +490,23 @@ impl FleetApp {
             let btn_w = 22.0;
             let total_pg_w = btn_w + 4.0 + pg_w + 4.0 + btn_w;
             if pill_x + total_pg_w <= left_limit_x {
-                let prev_r = Rect { x: pill_x, y: 6.0, w: btn_w, h: 22.0 };
+                let prev_r = Rect {
+                    x: pill_x,
+                    y: 6.0,
+                    w: btn_w,
+                    h: 22.0,
+                };
                 self.draw_hud_button(
-                    prev_r, R_CTRL, "‹", t.pill_bg, t.text_primary, 2.0, FONT_MD,
-                    HudAction::PrevPage, modal_open, hover_delta,
+                    prev_r,
+                    R_CTRL,
+                    "‹",
+                    t.pill_bg,
+                    t.text_primary,
+                    2.0,
+                    FONT_MD,
+                    HudAction::PrevPage,
+                    modal_open,
+                    hover_delta,
                 );
                 pill_x += btn_w + 4.0;
 
@@ -478,10 +522,23 @@ impl FleetApp {
                 );
                 pill_x += pg_w + 4.0;
 
-                let next_r = Rect { x: pill_x, y: 6.0, w: btn_w, h: 22.0 };
+                let next_r = Rect {
+                    x: pill_x,
+                    y: 6.0,
+                    w: btn_w,
+                    h: 22.0,
+                };
                 self.draw_hud_button(
-                    next_r, R_CTRL, "›", t.pill_bg, t.text_primary, 2.0, FONT_MD,
-                    HudAction::NextPage, modal_open, hover_delta,
+                    next_r,
+                    R_CTRL,
+                    "›",
+                    t.pill_bg,
+                    t.text_primary,
+                    2.0,
+                    FONT_MD,
+                    HudAction::NextPage,
+                    modal_open,
+                    hover_delta,
                 );
             }
         }
@@ -520,12 +577,18 @@ impl FleetApp {
             h: 28.0,
         };
         self.draw_list.rounded_rect(
-            Rect { x: tr.x + 2.0, y: tr.y + 4.0, w: tr.w, h: tr.h },
+            Rect {
+                x: tr.x + 2.0,
+                y: tr.y + 4.0,
+                w: tr.w,
+                h: tr.h,
+            },
             R_CARD,
             t.modal_shadow,
         );
         self.draw_list.rounded_rect(tr, R_CARD, t.modal_bg);
-        self.draw_list.rounded_border(tr, R_CARD, 1.2, t.border_focused);
+        self.draw_list
+            .rounded_border(tr, R_CARD, 1.2, t.border_focused);
         self.draw_list.ui_text_ellipsis(
             &mut self.atlas,
             tr.x + pad_x,
@@ -586,7 +649,8 @@ impl FleetApp {
         let (mx, my) = self.cursor_pos;
 
         self.draw_list.rounded_rect(strip, R_CARD, t.pane_bg);
-        self.draw_list.rounded_border(strip, R_CARD, 1.0, t.border_subtle);
+        self.draw_list
+            .rounded_border(strip, R_CARD, 1.0, t.border_subtle);
 
         let row_h = FILMSTRIP_ROW_H;
         let visible_rows = ((strip.h - 12.0) / row_h).floor().max(1.0) as usize;
@@ -595,13 +659,13 @@ impl FleetApp {
 
         if self.fleet.focused != self.last_filmstrip_focused {
             self.last_filmstrip_focused = self.fleet.focused;
-            if let Some(fid) = self.fleet.focused {
-                if let Some(fpos) = self.fleet.sessions.iter().position(|s| s.id == fid) {
-                    if fpos < self.filmstrip_scroll {
-                        self.filmstrip_scroll = fpos;
-                    } else if fpos >= self.filmstrip_scroll + visible_rows {
-                        self.filmstrip_scroll = fpos + 1 - visible_rows;
-                    }
+            if let Some(fid) = self.fleet.focused
+                && let Some(fpos) = self.fleet.sessions.iter().position(|s| s.id == fid)
+            {
+                if fpos < self.filmstrip_scroll {
+                    self.filmstrip_scroll = fpos;
+                } else if fpos >= self.filmstrip_scroll + visible_rows {
+                    self.filmstrip_scroll = fpos + 1 - visible_rows;
                 }
             }
         }
@@ -651,7 +715,8 @@ impl FleetApp {
 
             let conn_state = session.connection_state();
             let dot_color = quiet_status_color(&t, &conn_state);
-            self.draw_list.circle(strip.x + 17.0, y + 13.0, 7.0, dot_color);
+            self.draw_list
+                .circle(strip.x + 17.0, y + 13.0, 7.0, dot_color);
 
             // Right-aligned exit code & ΔN badges on line 1
             let mut right_x = row_rect.x + row_rect.w - 4.0;
@@ -659,7 +724,11 @@ impl FleetApp {
                 let ec_str = format!("{ec}");
                 let ec_w = self.atlas.measure_text(&ec_str, true, true, FONT_SM);
                 right_x -= ec_w;
-                let ec_col = if ec == 0 { t.status_idle } else { t.status_disconnected };
+                let ec_col = if ec == 0 {
+                    t.status_idle
+                } else {
+                    t.status_disconnected
+                };
                 self.draw_list.ui_text(
                     &mut self.atlas,
                     right_x,
@@ -704,7 +773,11 @@ impl FleetApp {
                 right_x -= 4.0;
             }
 
-            let mut alias_col = if is_focused { t.text_primary } else { t.text_secondary };
+            let mut alias_col = if is_focused {
+                t.text_primary
+            } else {
+                t.text_secondary
+            };
             if self.fleet.scope != BroadcastScope::All && !is_targeted && !is_focused {
                 alias_col[3] *= 0.60;
             }
@@ -732,7 +805,8 @@ impl FleetApp {
                 })
                 .unwrap_or_else(|| conn_state.label().to_string());
             let mut prev_col = t.text_muted;
-            prev_col[3] *= if self.fleet.scope != BroadcastScope::All && !is_targeted && !is_focused {
+            prev_col[3] *= if self.fleet.scope != BroadcastScope::All && !is_targeted && !is_focused
+            {
                 0.50
             } else {
                 0.82
@@ -774,7 +848,8 @@ impl FleetApp {
         let t = self.theme;
         let card = centered_rect(w, h, 520.0, 114.0);
         self.draw_list.rounded_rect(card, R_CARD, t.pane_bg);
-        self.draw_list.rounded_border(card, R_CARD, 1.2, t.border_subtle);
+        self.draw_list
+            .rounded_border(card, R_CARD, 1.2, t.border_subtle);
         self.draw_list.ui_text(
             &mut self.atlas,
             card.x + 24.0,
@@ -842,7 +917,11 @@ impl FleetApp {
         }
 
         // Pane header chrome
-        let header_bg = if is_focused { t.header_focused_bg } else { t.header_bg };
+        let header_bg = if is_focused {
+            t.header_focused_bg
+        } else {
+            t.header_bg
+        };
         self.draw_list.rounded_rect(pane.header, R_CARD, header_bg);
         self.draw_list.rect(
             Rect {
@@ -890,7 +969,11 @@ impl FleetApp {
         let badge_alpha = if dimmed { 0.50 } else { 1.0 };
         let mut right_badge_x = pane.header.x + pane.header.w - 8.0;
         if let Some(ec) = last_exit {
-            let mut bg = if ec == 0 { t.badge_ok_bg } else { t.badge_err_bg };
+            let mut bg = if ec == 0 {
+                t.badge_ok_bg
+            } else {
+                t.badge_err_bg
+            };
             let mut fg = t.badge_fg;
             bg[3] *= badge_alpha;
             fg[3] *= badge_alpha;
@@ -945,7 +1028,11 @@ impl FleetApp {
         ) {
             title.push_str(&format!(" · {}", conn_state.label()));
         }
-        let mut title_col = if is_focused { t.text_primary } else { t.text_secondary };
+        let mut title_col = if is_focused {
+            t.text_primary
+        } else {
+            t.text_secondary
+        };
         if dimmed {
             title_col[3] *= 0.60;
         }
@@ -962,7 +1049,16 @@ impl FleetApp {
 
         // Terminal cells + highlights + cursor
         if let Some(snap) = snap_opt {
-            self.draw_pane_cells(pane, snap, pdiff, sb.offset as usize, is_focused, dimmed, cw, ch);
+            self.draw_pane_cells(
+                pane,
+                snap,
+                pdiff,
+                sb.offset as usize,
+                is_focused,
+                dimmed,
+                cw,
+                ch,
+            );
         }
 
         // Scrollbar thumb
@@ -1087,25 +1183,39 @@ impl FleetApp {
             if cell_y + ch > pane.content.y + pane.content.h + 2.0 {
                 break;
             }
-            if let Some(first) = row.cells.first() {
-                if first.bg != snap.default_bg && left_pad > 0.0 {
-                    self.draw_list.rect(
-                        Rect { x: body_left, y: cell_y, w: left_pad, h: ch },
-                        first.bg.to_f32_rgba(1.0),
-                    );
-                }
+            if let Some(first) = row.cells.first()
+                && first.bg != snap.default_bg
+                && left_pad > 0.0
+            {
+                self.draw_list.rect(
+                    Rect {
+                        x: body_left,
+                        y: cell_y,
+                        w: left_pad,
+                        h: ch,
+                    },
+                    first.bg.to_f32_rgba(1.0),
+                );
             }
             let vis_cols = (pane.content.w / cw).floor() as usize;
-            if let Some(last) = row.cells.get(vis_cols.saturating_sub(1)).or_else(|| row.cells.last()) {
-                if last.bg != snap.default_bg {
-                    let rx = pane.content.x + (vis_cols.min(row.cells.len()) as f32) * cw;
-                    let rw = (body_right - rx).max(0.0);
-                    if rw > 0.0 {
-                        self.draw_list.rect(
-                            Rect { x: rx, y: cell_y, w: rw, h: ch },
-                            last.bg.to_f32_rgba(1.0),
-                        );
-                    }
+            if let Some(last) = row
+                .cells
+                .get(vis_cols.saturating_sub(1))
+                .or_else(|| row.cells.last())
+                && last.bg != snap.default_bg
+            {
+                let rx = pane.content.x + (vis_cols.min(row.cells.len()) as f32) * cw;
+                let rw = (body_right - rx).max(0.0);
+                if rw > 0.0 {
+                    self.draw_list.rect(
+                        Rect {
+                            x: rx,
+                            y: cell_y,
+                            w: rw,
+                            h: ch,
+                        },
+                        last.bg.to_f32_rgba(1.0),
+                    );
                 }
             }
         }
@@ -1171,7 +1281,11 @@ impl FleetApp {
             None
         };
         let block_cursor = snap.cursor.visible && matches!(snap.cursor.style, CursorStyle::Block);
-        let cur_color = if is_focused { t.cursor_focused } else { t.cursor_unfocused };
+        let cur_color = if is_focused {
+            t.cursor_focused
+        } else {
+            t.cursor_unfocused
+        };
         let dim_mult = if dimmed { 0.56 } else { 1.0 };
 
         for (r_idx, row) in snap.rows_data.iter().enumerate() {
@@ -1228,51 +1342,54 @@ impl FleetApp {
 
             // Draw continuous word-level highlight pills (no beaded per-character notches)
             let max_cell_x = pane.content.x + pane.content.w + 2.0;
-            let draw_word_spans = |draw_list: &mut DrawList,
-                                   spans: &[(usize, usize)],
-                                   color: [f32; 4]| {
-                for &(span_s, span_e) in spans {
-                    if span_s >= span_e {
-                        continue;
-                    }
-                    let mut x0: Option<f32> = None;
-                    let mut x1: f32 = 0.0;
-                    let mut cc = 0usize;
-                    for (ci, cell) in row.cells.iter().enumerate() {
-                        if cell.width == CellWidth::SpacerTail
-                            || cell.width == CellWidth::SpacerHead
-                        {
+            let draw_word_spans =
+                |draw_list: &mut DrawList, spans: &[(usize, usize)], color: [f32; 4]| {
+                    for &(span_s, span_e) in spans {
+                        if span_s >= span_e {
                             continue;
                         }
-                        let c_len = cell.text.chars().count().max(1);
-                        let cur = cc;
-                        cc += c_len;
-                        let cx = pane.content.x + ci as f32 * cw;
-                        if cx + cw > max_cell_x {
-                            break;
-                        }
-                        if cur >= span_s && cur < span_e {
-                            let wm = if cell.width == CellWidth::Wide { 2.0 } else { 1.0 };
-                            if x0.is_none() {
-                                x0 = Some(cx);
+                        let mut x0: Option<f32> = None;
+                        let mut x1: f32 = 0.0;
+                        let mut cc = 0usize;
+                        for (ci, cell) in row.cells.iter().enumerate() {
+                            if cell.width == CellWidth::SpacerTail
+                                || cell.width == CellWidth::SpacerHead
+                            {
+                                continue;
                             }
-                            x1 = cx + cw * wm;
+                            let c_len = cell.text.chars().count().max(1);
+                            let cur = cc;
+                            cc += c_len;
+                            let cx = pane.content.x + ci as f32 * cw;
+                            if cx + cw > max_cell_x {
+                                break;
+                            }
+                            if cur >= span_s && cur < span_e {
+                                let wm = if cell.width == CellWidth::Wide {
+                                    2.0
+                                } else {
+                                    1.0
+                                };
+                                if x0.is_none() {
+                                    x0 = Some(cx);
+                                }
+                                x1 = cx + cw * wm;
+                            }
+                        }
+                        if let Some(sx) = x0 {
+                            draw_list.rounded_rect(
+                                Rect {
+                                    x: sx - 1.0,
+                                    y: cell_y + 1.0,
+                                    w: (x1 - sx + 2.0).max(2.0),
+                                    h: ch - 2.0,
+                                },
+                                3.0,
+                                color,
+                            );
                         }
                     }
-                    if let Some(sx) = x0 {
-                        draw_list.rounded_rect(
-                            Rect {
-                                x: sx - 1.0,
-                                y: cell_y + 1.0,
-                                w: (x1 - sx + 2.0).max(2.0),
-                                h: ch - 2.0,
-                            },
-                            3.0,
-                            color,
-                        );
-                    }
-                }
-            };
+                };
             if let Some(spans) = diff_spans {
                 let mut dt = t.diff_token_bg;
                 dt[3] *= dim_mult;
@@ -1287,9 +1404,18 @@ impl FleetApp {
                     break;
                 }
                 if cell.bg != snap.default_bg {
-                    let w_mult = if cell.width == CellWidth::Wide { 2.0 } else { 1.0 };
+                    let w_mult = if cell.width == CellWidth::Wide {
+                        2.0
+                    } else {
+                        1.0
+                    };
                     self.draw_list.rect(
-                        Rect { x: cell_x, y: cell_y, w: cw * w_mult, h: ch },
+                        Rect {
+                            x: cell_x,
+                            y: cell_y,
+                            w: cw * w_mult,
+                            h: ch,
+                        },
                         cell.bg.to_f32_rgba(1.0),
                     );
                 }
@@ -1315,15 +1441,21 @@ impl FleetApp {
                 let is_wide = cell.width == CellWidth::Wide;
                 let w_mult = if is_wide { 2.0 } else { 1.0 };
 
-                if let Some(sel) = self.selection {
-                    if sel.session_id == pane.session_id && sel.contains(c_idx as u16, r_idx as u16) {
-                        let mut sel_col = t.border_focused;
-                        sel_col[3] = 0.30;
-                        self.draw_list.rect(
-                            Rect { x: cell_x, y: cell_y, w: cw * w_mult, h: ch },
-                            sel_col,
-                        );
-                    }
+                if let Some(sel) = self.selection
+                    && sel.session_id == pane.session_id
+                    && sel.contains(c_idx as u16, r_idx as u16)
+                {
+                    let mut sel_col = t.border_focused;
+                    sel_col[3] = 0.30;
+                    self.draw_list.rect(
+                        Rect {
+                            x: cell_x,
+                            y: cell_y,
+                            w: cw * w_mult,
+                            h: ch,
+                        },
+                        sel_col,
+                    );
                 }
 
                 let under_block_cursor = block_cursor
@@ -1331,7 +1463,12 @@ impl FleetApp {
                     && r_idx == snap.cursor.y as usize;
                 if under_block_cursor {
                     self.draw_list.rounded_rect(
-                        Rect { x: cell_x, y: cell_y, w: cw * w_mult, h: ch },
+                        Rect {
+                            x: cell_x,
+                            y: cell_y,
+                            w: cw * w_mult,
+                            h: ch,
+                        },
                         2.0,
                         cur_color,
                     );
@@ -1343,32 +1480,42 @@ impl FleetApp {
                     let base_a = if cell.faint { 0.55 } else { 1.0 };
                     cell.fg.to_f32_rgba(base_a * dim_mult)
                 };
-                if !cell.invisible {
-                    if let Some(first_ch) = cell.text.chars().next() {
-                        self.draw_list.glyph_at(
-                            &mut self.atlas,
-                            cell_x,
-                            cell_y,
-                            cw,
-                            ch,
-                            is_wide,
-                            first_ch,
-                            fg_rgba,
-                            cell.bold,
-                            cell.italic,
-                            font_size,
-                        );
-                    }
+                if !cell.invisible
+                    && let Some(first_ch) = cell.text.chars().next()
+                {
+                    self.draw_list.glyph_at(
+                        &mut self.atlas,
+                        cell_x,
+                        cell_y,
+                        cw,
+                        ch,
+                        is_wide,
+                        first_ch,
+                        fg_rgba,
+                        cell.bold,
+                        cell.italic,
+                        font_size,
+                    );
                 }
                 if cell.underline {
                     self.draw_list.rect(
-                        Rect { x: cell_x, y: cell_y + ch - 2.0, w: cw * w_mult, h: 1.0 },
+                        Rect {
+                            x: cell_x,
+                            y: cell_y + ch - 2.0,
+                            w: cw * w_mult,
+                            h: 1.0,
+                        },
                         fg_rgba,
                     );
                 }
                 if cell.strikethrough {
                     self.draw_list.rect(
-                        Rect { x: cell_x, y: cell_y + ch * 0.5, w: cw * w_mult, h: 1.0 },
+                        Rect {
+                            x: cell_x,
+                            y: cell_y + ch * 0.5,
+                            w: cw * w_mult,
+                            h: 1.0,
+                        },
                         fg_rgba,
                     );
                 }
@@ -1380,16 +1527,31 @@ impl FleetApp {
             let cy = pane.content.y + snap.cursor.y as f32 * ch;
             match snap.cursor.style {
                 CursorStyle::Bar => self.draw_list.rounded_rect(
-                    Rect { x: cx, y: cy + 1.0, w: 2.0, h: ch - 2.0 },
+                    Rect {
+                        x: cx,
+                        y: cy + 1.0,
+                        w: 2.0,
+                        h: ch - 2.0,
+                    },
                     1.0,
                     cur_color,
                 ),
                 CursorStyle::Underline => self.draw_list.rect(
-                    Rect { x: cx, y: cy + ch - 2.0, w: cw, h: 2.0 },
+                    Rect {
+                        x: cx,
+                        y: cy + ch - 2.0,
+                        w: cw,
+                        h: 2.0,
+                    },
                     cur_color,
                 ),
                 CursorStyle::BlockHollow => self.draw_list.rounded_border(
-                    Rect { x: cx, y: cy, w: cw, h: ch },
+                    Rect {
+                        x: cx,
+                        y: cy,
+                        w: cw,
+                        h: ch,
+                    },
                     2.0,
                     1.5,
                     cur_color,
@@ -1402,7 +1564,12 @@ impl FleetApp {
                         .is_some();
                     if !drawn_in_cell {
                         self.draw_list.rounded_rect(
-                            Rect { x: cx, y: cy, w: cw, h: ch },
+                            Rect {
+                                x: cx,
+                                y: cy,
+                                w: cw,
+                                h: ch,
+                            },
                             2.0,
                             cur_color,
                         );
@@ -1422,7 +1589,8 @@ impl FleetApp {
             h: (bottom_bar.h - 8.0).max(16.0),
         };
         self.draw_list.rounded_rect(bar_inner, R_CTRL, t.pane_bg);
-        self.draw_list.rounded_border(bar_inner, R_CTRL, 1.2, t.border_focused);
+        self.draw_list
+            .rounded_border(bar_inner, R_CTRL, 1.2, t.border_focused);
 
         // Left: proportional "Search" label + monospace query input
         let lbl = "Search";
@@ -1450,8 +1618,16 @@ impl FleetApp {
             h: 22.0,
         };
         self.draw_hud_button(
-            esc_r, R_CTRL, "Esc", t.pill_bg, t.text_secondary, 3.0, FONT_SM,
-            HudAction::SearchClose, modal_open, hover_delta,
+            esc_r,
+            R_CTRL,
+            "Esc",
+            t.pill_bg,
+            t.text_secondary,
+            3.0,
+            FONT_SM,
+            HudAction::SearchClose,
+            modal_open,
+            hover_delta,
         );
         right_x -= 6.0;
 
@@ -1459,16 +1635,42 @@ impl FleetApp {
         if total_hits > 0 {
             let nav_w = 22.0;
             right_x -= nav_w;
-            let next_r = Rect { x: right_x, y: bar_inner.y + 4.0, w: nav_w, h: 22.0 };
+            let next_r = Rect {
+                x: right_x,
+                y: bar_inner.y + 4.0,
+                w: nav_w,
+                h: 22.0,
+            };
             self.draw_hud_button(
-                next_r, R_CTRL, "↓", t.pill_bg, t.text_primary, 2.0, FONT_MD,
-                HudAction::SearchNext, modal_open, hover_delta,
+                next_r,
+                R_CTRL,
+                "↓",
+                t.pill_bg,
+                t.text_primary,
+                2.0,
+                FONT_MD,
+                HudAction::SearchNext,
+                modal_open,
+                hover_delta,
             );
             right_x -= nav_w + 4.0;
-            let prev_r = Rect { x: right_x, y: bar_inner.y + 4.0, w: nav_w, h: 22.0 };
+            let prev_r = Rect {
+                x: right_x,
+                y: bar_inner.y + 4.0,
+                w: nav_w,
+                h: 22.0,
+            };
             self.draw_hud_button(
-                prev_r, R_CTRL, "↑", t.pill_bg, t.text_primary, 2.0, FONT_MD,
-                HudAction::SearchPrev, modal_open, hover_delta,
+                prev_r,
+                R_CTRL,
+                "↑",
+                t.pill_bg,
+                t.text_primary,
+                2.0,
+                FONT_MD,
+                HudAction::SearchPrev,
+                modal_open,
+                hover_delta,
             );
             right_x -= 10.0;
         }
@@ -1478,7 +1680,11 @@ impl FleetApp {
         } else if total_hits == 0 {
             "No matches".to_string()
         } else {
-            let hosts_word = if self.search_host_count == 1 { "host" } else { "hosts" };
+            let hosts_word = if self.search_host_count == 1 {
+                "host"
+            } else {
+                "hosts"
+            };
             format!(
                 "{} of {total_hits} · {} {hosts_word}",
                 self.search_idx + 1,
@@ -1533,11 +1739,35 @@ impl FleetApp {
                 .map(|c| format!("{}:{}", c.host, c.port))
                 .collect();
 
-            let hk_btns: [(&str, [f32; 4], [f32; 4], Option<HostKeyDecision>, bool); 4] = [
-                ("Reject (N / Esc)", t.badge_err_bg, t.badge_fg, Some(HostKeyDecision::Reject), false),
-                ("Trust & save (Y)", t.badge_ok_bg, t.badge_fg, Some(HostKeyDecision::TrustAndSave), true),
-                ("Trust once (O)", t.header_focused_bg, t.text_primary, Some(HostKeyDecision::TrustOnce), true),
-                ("Trust queued (A)", t.pill_active_bg, t.pill_active_fg, None, true),
+            let hk_btns = [
+                (
+                    "Reject (N / Esc)",
+                    t.badge_err_bg,
+                    t.badge_fg,
+                    Some(HostKeyDecision::Reject),
+                    false,
+                ),
+                (
+                    "Trust & save (Y)",
+                    t.badge_ok_bg,
+                    t.badge_fg,
+                    Some(HostKeyDecision::TrustAndSave),
+                    true,
+                ),
+                (
+                    "Trust once (O)",
+                    t.header_focused_bg,
+                    t.text_primary,
+                    Some(HostKeyDecision::TrustOnce),
+                    true,
+                ),
+                (
+                    "Trust queued (A)",
+                    t.pill_active_bg,
+                    t.pill_active_fg,
+                    None,
+                    true,
+                ),
             ];
             let modal_w = 640.0_f32.min((w - 40.0).max(260.0));
             let inner_w = modal_w - 40.0;
@@ -1555,7 +1785,13 @@ impl FleetApp {
             let base_h = if extra_hosts.is_empty() { 130.0 } else { 154.0 };
             let modal_h = base_h + (rows_needed as f32) * 34.0;
             let modal = centered_rect(w, h, 640.0, modal_h);
-            draw_modal_card(&mut self.draw_list, modal, t.modal_bg, t.status_waiting, t.modal_shadow);
+            draw_modal_card(
+                &mut self.draw_list,
+                modal,
+                t.modal_bg,
+                t.status_waiting,
+                t.modal_shadow,
+            );
 
             let pending_note = if self.pending_challenges.len() > 1 {
                 format!(" ({} queued)", self.pending_challenges.len())
@@ -1598,9 +1834,20 @@ impl FleetApp {
                     .iter()
                     .skip(1)
                     .all(|c| c.fingerprint == challenge.fingerprint);
-                let more = self.pending_challenges.len().saturating_sub(1 + extra_hosts.len());
-                let suffix = if more > 0 { format!(" (+{more} more)") } else { String::new() };
-                let fp_note = if all_same_fp { " (same fingerprint)" } else { "" };
+                let more = self
+                    .pending_challenges
+                    .len()
+                    .saturating_sub(1 + extra_hosts.len());
+                let suffix = if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                };
+                let fp_note = if all_same_fp {
+                    " (same fingerprint)"
+                } else {
+                    ""
+                };
                 self.draw_list.ui_text_ellipsis(
                     &mut self.atlas,
                     modal.x + 20.0,
@@ -1622,7 +1869,12 @@ impl FleetApp {
                     bx = modal.x + 20.0;
                     by += 34.0;
                 }
-                let br = Rect { x: bx, y: by, w: bw, h: 26.0 };
+                let br = Rect {
+                    x: bx,
+                    y: by,
+                    w: bw,
+                    h: 26.0,
+                };
                 let blocked = grace_active && is_trust;
                 if blocked {
                     bg[3] *= 0.45;
@@ -1699,7 +1951,13 @@ impl FleetApp {
                 ),
             ];
             let modal = centered_rect(w, h, 760.0, 392.0);
-            draw_modal_card(&mut self.draw_list, modal, t.modal_bg, t.border_focused, t.modal_shadow);
+            draw_modal_card(
+                &mut self.draw_list,
+                modal,
+                t.modal_bg,
+                t.border_focused,
+                t.modal_shadow,
+            );
 
             self.draw_list.ui_text(
                 &mut self.atlas,
@@ -1742,7 +2000,12 @@ impl FleetApp {
                     y += 22.0;
                     for (keys, desc) in *rows {
                         let kw = self.atlas.measure_text(keys, true, false, FONT_SM) + 10.0;
-                        let chip = Rect { x: col_x, y: y - 2.0, w: kw, h: 19.0 };
+                        let chip = Rect {
+                            x: col_x,
+                            y: y - 2.0,
+                            w: kw,
+                            h: 19.0,
+                        };
                         self.draw_list.rounded_rect(chip, 4.0, t.pill_bg);
                         self.draw_list.text(
                             &mut self.atlas,
@@ -1774,12 +2037,22 @@ impl FleetApp {
             let items = query_launcher(&self.fleet, &self.launcher_input.text);
             let visible = items.len().min(8);
             let hidden_more = items.len().saturating_sub(visible);
-            let footer_h = if hidden_more > 0 || items.is_empty() { 24.0 } else { 0.0 };
+            let footer_h = if hidden_more > 0 || items.is_empty() {
+                24.0
+            } else {
+                0.0
+            };
             // Symmetric top (14px) and bottom (12px) padding
             let modal_h = 72.0 + (visible as f32) * 32.0 + footer_h + 12.0;
             let modal = centered_rect(w, h, 640.0, modal_h.max(120.0));
             self.launcher_modal_rect = Some(modal);
-            draw_modal_card(&mut self.draw_list, modal, t.modal_bg, t.border_focused, t.modal_shadow);
+            draw_modal_card(
+                &mut self.draw_list,
+                modal,
+                t.modal_bg,
+                t.border_focused,
+                t.modal_shadow,
+            );
 
             self.draw_list.ui_text(
                 &mut self.atlas,
@@ -1798,7 +2071,8 @@ impl FleetApp {
                 h: 30.0,
             };
             self.draw_list.rounded_rect(input_box, R_CTRL, t.input_bg);
-            self.draw_list.rounded_border(input_box, R_CTRL, 1.0, t.border_focused);
+            self.draw_list
+                .rounded_border(input_box, R_CTRL, 1.0, t.border_focused);
             let l_max_chars =
                 (((input_box.w - 20.0) / (FONT_MD * 0.6).ceil()).floor() as usize).max(16);
             let l_text = self.launcher_input.format_windowed("> ", "", l_max_chars);
@@ -1843,7 +2117,8 @@ impl FleetApp {
                 self.launcher_row_hits.push((row_rect, item.action.clone()));
                 let is_sel = abs_i == sel;
                 if is_sel {
-                    self.draw_list.rounded_rect(row_rect, R_CTRL, t.pill_active_bg);
+                    self.draw_list
+                        .rounded_rect(row_rect, R_CTRL, t.pill_active_bg);
                 } else if row_rect.contains(mx, my) {
                     self.draw_list
                         .rounded_rect(row_rect, R_CTRL, brighten(t.pill_bg, hover_delta));
@@ -1859,7 +2134,8 @@ impl FleetApp {
                         .map(|s| quiet_status_color(&t, &s.connection_state()))
                         .unwrap_or(t.text_muted);
                     let dot_c = if is_sel { t.pill_active_fg } else { dot_c };
-                    self.draw_list.circle(row_rect.x + 15.0, row_rect.y + 14.0, 6.5, dot_c);
+                    self.draw_list
+                        .circle(row_rect.x + 15.0, row_rect.y + 14.0, 6.5, dot_c);
                     label_x = row_rect.x + 26.0;
                 }
 
@@ -1888,7 +2164,11 @@ impl FleetApp {
                         chip_r.y + 2.0,
                         chip_r.x + chip_r.w,
                         &item.detail,
-                        if is_sel { t.pill_active_fg } else { t.text_secondary },
+                        if is_sel {
+                            t.pill_active_fg
+                        } else {
+                            t.text_secondary
+                        },
                         true,
                         FONT_SM,
                     );
@@ -1902,7 +2182,11 @@ impl FleetApp {
                         row_rect.y + 6.5,
                         detail_right,
                         &item.detail,
-                        if is_sel { t.pill_active_fg } else { t.text_muted },
+                        if is_sel {
+                            t.pill_active_fg
+                        } else {
+                            t.text_muted
+                        },
                         false,
                         FONT_SM,
                     );
@@ -1916,7 +2200,11 @@ impl FleetApp {
                         row_rect.y + 6.0,
                         label_max_x.max(label_x + 40.0),
                         &item.label,
-                        if is_sel { t.pill_active_fg } else { t.text_primary },
+                        if is_sel {
+                            t.pill_active_fg
+                        } else {
+                            t.text_primary
+                        },
                         is_sel,
                         FONT_MD,
                     );
@@ -1927,7 +2215,11 @@ impl FleetApp {
                         row_rect.y + 5.5,
                         label_max_x.max(label_x + 40.0),
                         &item.label,
-                        if is_sel { t.pill_active_fg } else { t.text_primary },
+                        if is_sel {
+                            t.pill_active_fg
+                        } else {
+                            t.text_primary
+                        },
                         is_sel,
                         FONT_MD,
                     );
@@ -1973,7 +2265,15 @@ pub(crate) fn brighten(mut c: [f32; 4], delta: f32) -> [f32; 4] {
 }
 
 fn draw_modal_backdrop(draw_list: &mut DrawList, w: f32, h: f32, color: [f32; 4]) {
-    draw_list.rect(Rect { x: 0.0, y: 0.0, w, h }, color);
+    draw_list.rect(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        },
+        color,
+    );
 }
 
 fn draw_modal_card(

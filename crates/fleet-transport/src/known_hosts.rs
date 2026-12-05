@@ -13,8 +13,13 @@ static KNOWN_HOSTS_WRITE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKeyStatus {
     Trusted,
-    Unknown { fingerprint: String },
-    Mismatch { line: usize, actual_fingerprint: String },
+    Unknown {
+        fingerprint: String,
+    },
+    Mismatch {
+        line: usize,
+        actual_fingerprint: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +78,6 @@ impl KnownHosts {
             fs::create_dir_all(parent)?;
         }
         learn_known_hosts_path(host, port, key, &self.path)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            .map_err(|e| std::io::Error::other(e.to_string()))
     }
 }

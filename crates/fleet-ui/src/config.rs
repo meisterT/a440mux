@@ -56,8 +56,8 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let text = toml::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        let text =
+            toml::to_string_pretty(self).map_err(|e| std::io::Error::other(e.to_string()))?;
         fs::write(path, text)
     }
 }
@@ -68,15 +68,15 @@ mod tests {
 
     #[test]
     fn saves_and_reloads_app_config() {
-        let path = std::env::temp_dir().join(format!(
-            "a440mux_test_config_{}.toml",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("a440mux_test_config_{}.toml", std::process::id()));
         let _ = fs::remove_file(&path);
 
-        let mut cfg = AppConfig::default();
-        cfg.theme = "tokyo-dark".to_string();
-        cfg.font_size = 15.5;
+        let cfg = AppConfig {
+            theme: "tokyo-dark".to_string(),
+            font_size: 15.5,
+            ..Default::default()
+        };
         cfg.save_to(&path).unwrap();
 
         let loaded = AppConfig::load_from(&path).unwrap();

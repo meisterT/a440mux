@@ -74,10 +74,10 @@ impl GlyphAtlas {
         let mut baseline = (font_size * 1.02).round();
         if let Some(run) = buf.layout_runs().next() {
             baseline = run.line_y;
-            if let Some(g) = run.glyphs.first() {
-                if g.w > 1.0 {
-                    cell_width = g.w.ceil();
-                }
+            if let Some(g) = run.glyphs.first()
+                && g.w > 1.0
+            {
+                cell_width = g.w.ceil();
             }
         }
 

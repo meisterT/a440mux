@@ -100,11 +100,12 @@ impl TextInput {
                 Some(changed)
             }
             _ if !ctrl => {
-                if let Some(t) = text {
-                    if !t.is_empty() && !t.chars().any(|c| c.is_control()) {
-                        self.insert(t);
-                        return Some(true);
-                    }
+                if let Some(t) = text
+                    && !t.is_empty()
+                    && !t.chars().any(|c| c.is_control())
+                {
+                    self.insert(t);
+                    return Some(true);
                 }
                 None
             }

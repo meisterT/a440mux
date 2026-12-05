@@ -182,10 +182,7 @@ impl FleetApp {
         overrides: CliOverrides,
         host_key_rx: Option<mpsc::UnboundedReceiver<HostKeyChallenge>>,
     ) -> anyhow::Result<()> {
-        let theme_name = overrides
-            .theme
-            .as_deref()
-            .unwrap_or(&persisted_cfg.theme);
+        let theme_name = overrides.theme.as_deref().unwrap_or(&persisted_cfg.theme);
         let theme_kind = ThemeKind::from_str_opt(theme_name).unwrap_or(ThemeKind::TokyoDay);
         let theme = Theme::from_kind(theme_kind);
         apply_theme_to_fleet(&fleet, &theme);
@@ -329,7 +326,9 @@ impl FleetApp {
             .into_iter()
             .flat_map(|m| {
                 let sid = m.session_id;
-                m.matching_lines.into_iter().map(move |(line_idx, _)| (sid, line_idx))
+                m.matching_lines
+                    .into_iter()
+                    .map(move |(line_idx, _)| (sid, line_idx))
             })
             .collect();
         if reset_cursor || self.search_idx >= self.search_hits.len() {
@@ -379,10 +378,10 @@ impl FleetApp {
         if self.pending_challenges.is_empty() {
             self.challenge_shown_at = None;
         }
-        if let Some((ts, _)) = &self.status_toast {
-            if ts.elapsed() >= Duration::from_secs(3) {
-                self.status_toast = None;
-            }
+        if let Some((ts, _)) = &self.status_toast
+            && ts.elapsed() >= Duration::from_secs(3)
+        {
+            self.status_toast = None;
         }
     }
 
@@ -409,10 +408,10 @@ impl FleetApp {
         let start = self.grid_page * per_page;
         let end = (start + per_page).min(self.fleet.sessions.len());
         let visible = &self.fleet.sessions[start..end];
-        if let Some(fid) = self.fleet.focused {
-            if visible.iter().any(|s| s.id == fid) {
-                return;
-            }
+        if let Some(fid) = self.fleet.focused
+            && visible.iter().any(|s| s.id == fid)
+        {
+            return;
         }
         if let Some(first) = visible.first() {
             self.fleet.focused = Some(first.id);
@@ -554,7 +553,10 @@ impl FleetApp {
                 p.extend_from_slice(b"\x1b[201~");
                 p
             } else {
-                sanitized.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+                sanitized
+                    .replace("\r\n", "\r")
+                    .replace('\n', "\r")
+                    .into_bytes()
             };
             self.fleet.send_raw_bytes_to(id, &payload);
         }
@@ -592,12 +594,11 @@ impl FleetApp {
         #[cfg(target_os = "linux")]
         {
             use arboard::{GetExtLinux, LinuxClipboardKind};
-            if let Some(cb) = &mut self.clipboard {
-                if let Ok(t) = cb.get().clipboard(LinuxClipboardKind::Primary).text() {
-                    if !t.is_empty() {
-                        return Some(t);
-                    }
-                }
+            if let Some(cb) = &mut self.clipboard
+                && let Ok(t) = cb.get().clipboard(LinuxClipboardKind::Primary).text()
+                && !t.is_empty()
+            {
+                return Some(t);
             }
         }
         self.read_clipboard_raw()
@@ -607,12 +608,11 @@ impl FleetApp {
         #[cfg(target_os = "linux")]
         {
             use arboard::{LinuxClipboardKind, SetExtLinux};
-            if let Some(sel) = self.selection {
-                if let Some(text) = self.extract_selection_text(sel) {
-                    if let Some(cb) = &mut self.clipboard {
-                        let _ = cb.set().clipboard(LinuxClipboardKind::Primary).text(text);
-                    }
-                }
+            if let Some(sel) = self.selection
+                && let Some(text) = self.extract_selection_text(sel)
+                && let Some(cb) = &mut self.clipboard
+            {
+                let _ = cb.set().clipboard(LinuxClipboardKind::Primary).text(text);
             }
         }
     }
@@ -624,7 +624,9 @@ impl FleetApp {
                 return;
             }
             match key {
-                Key::Character(c) if c.eq_ignore_ascii_case("a") => self.resolve_host_key_decision(None),
+                Key::Character(c) if c.eq_ignore_ascii_case("a") => {
+                    self.resolve_host_key_decision(None)
+                }
                 Key::Character(c) if c.eq_ignore_ascii_case("y") => {
                     self.resolve_host_key_decision(Some(HostKeyDecision::TrustAndSave))
                 }
@@ -663,7 +665,11 @@ impl FleetApp {
 
         // 3. Fuzzy Launcher modal
         if self.input_focus == InputFocus::Launcher {
-            if ctrl && shift && !repeat && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v")) {
+            if ctrl
+                && shift
+                && !repeat
+                && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+            {
                 if let Some(pasted) = self.read_clipboard_single_line() {
                     self.launcher_input.insert(&pasted);
                     self.launcher_selected = 0;
@@ -703,10 +709,22 @@ impl FleetApp {
         // 4. Alt+Arrows spatial focus & Alt+1/2 view switching
         if alt && !ctrl && self.input_focus == InputFocus::Terminal {
             match key {
-                Key::Named(NamedKey::ArrowLeft) => { self.move_focus_direction(-1.0, 0.0); return; }
-                Key::Named(NamedKey::ArrowRight) => { self.move_focus_direction(1.0, 0.0); return; }
-                Key::Named(NamedKey::ArrowUp) => { self.move_focus_direction(0.0, -1.0); return; }
-                Key::Named(NamedKey::ArrowDown) => { self.move_focus_direction(0.0, 1.0); return; }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.move_focus_direction(-1.0, 0.0);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.move_focus_direction(1.0, 0.0);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    self.move_focus_direction(0.0, -1.0);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    self.move_focus_direction(0.0, 1.0);
+                    return;
+                }
                 Key::Character(c) if !repeat && c == "1" => {
                     self.fleet.view_mode = ViewMode::Grid;
                     self.fleet.zoomed = None;
@@ -819,11 +837,7 @@ impl FleetApp {
         }
         if repeat {
             // Swallow held repeats on Ctrl+Shift shortcuts so holding Ctrl+Shift+W/T never cascades
-            return matches!(
-                key,
-                Key::Named(NamedKey::Enter)
-                    | Key::Character(_)
-            );
+            return matches!(key, Key::Named(NamedKey::Enter) | Key::Character(_));
         }
 
         match key {
@@ -856,21 +870,27 @@ impl FleetApp {
                 self.fleet.normalize_diff = !self.fleet.normalize_diff;
                 self.show_toast(format!(
                     "Diff Normalization: {}",
-                    if self.fleet.normalize_diff { "ON" } else { "OFF" }
+                    if self.fleet.normalize_diff {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
                 ));
             }
-            Key::Character(c) if c.eq_ignore_ascii_case("r") => self.reconnect_disconnected_targets(),
+            Key::Character(c) if c.eq_ignore_ascii_case("r") => {
+                self.reconnect_disconnected_targets()
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("w") => self.close_focused_pane(),
             Key::Character(c) if c.eq_ignore_ascii_case("c") => self.copy_selection_or_pane(),
             Key::Character(c) if c.eq_ignore_ascii_case("v") => {
                 if self.input_focus == InputFocus::Terminal {
                     let targets = self.fleet.target_session_ids();
                     self.paste_clipboard_to_targets(&targets, false);
-                } else if self.input_focus == InputFocus::SearchBar {
-                    if let Some(pasted) = self.read_clipboard_single_line() {
-                        self.search_input.insert(&pasted);
-                        self.rebuild_search_hits(true);
-                    }
+                } else if self.input_focus == InputFocus::SearchBar
+                    && let Some(pasted) = self.read_clipboard_single_line()
+                {
+                    self.search_input.insert(&pasted);
+                    self.rebuild_search_hits(true);
                 }
             }
             Key::Character(c) if c == "!" || c == "1" => {
@@ -899,27 +919,26 @@ impl FleetApp {
     }
 
     fn copy_selection_or_pane(&mut self) {
-        if let Some(sel) = self.selection {
-            if let Some(selected_text) = self.extract_selection_text(sel) {
-                self.write_clipboard(selected_text, "Copied selection to clipboard");
-                return;
-            }
+        if let Some(sel) = self.selection
+            && let Some(selected_text) = self.extract_selection_text(sel)
+        {
+            self.write_clipboard(selected_text, "Copied selection to clipboard");
+            return;
         }
-        if let Some(id) = self.fleet.focused {
-            if let Some(s) = self.fleet.session(id) {
-                if let Some(snap) = s.snapshot() {
-                    let screen = snap
-                        .rows_data
-                        .iter()
-                        .map(|r| row_to_string(r).trim_end().to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                        .trim_end_matches('\n')
-                        .to_string();
-                    let alias = s.host.alias.clone();
-                    self.write_clipboard(screen, format!("Copied '{alias}' screen to clipboard"));
-                }
-            }
+        if let Some(id) = self.fleet.focused
+            && let Some(s) = self.fleet.session(id)
+            && let Some(snap) = s.snapshot()
+        {
+            let screen = snap
+                .rows_data
+                .iter()
+                .map(|r| row_to_string(r).trim_end().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim_end_matches('\n')
+                .to_string();
+            let alias = s.host.alias.clone();
+            self.write_clipboard(screen, format!("Copied '{alias}' screen to clipboard"));
         }
     }
 
@@ -989,7 +1008,11 @@ impl FleetApp {
 
         if self.fleet.view_mode == ViewMode::FocusFilmstrip {
             if let Some(pos) = self.fleet.sessions.iter().position(|s| s.id == cur_id) {
-                let delta = if dy < 0.0 || dx < 0.0 { -1isize } else { 1isize };
+                let delta = if dy < 0.0 || dx < 0.0 {
+                    -1isize
+                } else {
+                    1isize
+                };
                 let len = self.fleet.sessions.len() as isize;
                 if len > 0 {
                     let next = ((pos as isize + delta).rem_euclid(len)) as usize;
@@ -1127,29 +1150,30 @@ impl FleetApp {
                     break;
                 }
             }
-            if sig == 0 {
-                if let Some(layout) = &self.last_layout {
-                    if let Some(strip) = layout.filmstrip {
-                        if strip.contains(mx, my) && my >= strip.y + 6.0 {
-                            let visible_rows = ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
-                            let rel = ((my - strip.y - 6.0) / FILMSTRIP_ROW_H).floor() as usize;
-                            if rel < visible_rows
-                                && self.filmstrip_scroll + rel < self.fleet.sessions.len()
-                            {
-                                icon = CursorIcon::Pointer;
-                                sig = 400 + rel as u64;
-                            }
-                        }
+            if sig == 0
+                && let Some(layout) = &self.last_layout
+            {
+                if let Some(strip) = layout.filmstrip
+                    && strip.contains(mx, my)
+                    && my >= strip.y + 6.0
+                {
+                    let visible_rows =
+                        ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
+                    let rel = ((my - strip.y - 6.0) / FILMSTRIP_ROW_H).floor() as usize;
+                    if rel < visible_rows && self.filmstrip_scroll + rel < self.fleet.sessions.len()
+                    {
+                        icon = CursorIcon::Pointer;
+                        sig = 400 + rel as u64;
                     }
-                    if sig == 0 {
-                        for pane in &layout.panes {
-                            if pane.header.contains(mx, my) {
-                                icon = CursorIcon::Pointer;
-                                break;
-                            } else if pane.content.contains(mx, my) {
-                                icon = CursorIcon::Text;
-                                break;
-                            }
+                }
+                if sig == 0 {
+                    for pane in &layout.panes {
+                        if pane.header.contains(mx, my) {
+                            icon = CursorIcon::Pointer;
+                            break;
+                        } else if pane.content.contains(mx, my) {
+                            icon = CursorIcon::Text;
+                            break;
                         }
                     }
                 }
@@ -1224,7 +1248,11 @@ impl FleetApp {
                 self.fleet.normalize_diff = !self.fleet.normalize_diff;
                 self.show_toast(format!(
                     "Diff Normalization: {}",
-                    if self.fleet.normalize_diff { "ON" } else { "OFF" }
+                    if self.fleet.normalize_diff {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
                 ));
             }
             LauncherAction::ToggleInlineDiff => {
@@ -1347,27 +1375,32 @@ impl FleetApp {
         let Some(layout) = self.last_layout.clone() else {
             return;
         };
-        if layout.bottom_bar.map(|b| b.contains(mx, my)).unwrap_or(false) {
+        if layout
+            .bottom_bar
+            .map(|b| b.contains(mx, my))
+            .unwrap_or(false)
+        {
             return;
         }
 
-        if let Some(strip) = layout.filmstrip {
-            if strip.contains(mx, my) && my >= strip.y + 6.0 {
-                let visible_rows = ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
-                let rel_idx = ((my - strip.y - 6.0) / FILMSTRIP_ROW_H).floor() as usize;
-                if rel_idx < visible_rows {
-                    if let Some(s) = self.fleet.sessions.get(self.filmstrip_scroll + rel_idx) {
-                        let id = s.id;
-                        if self.modifiers.control_key() {
-                            self.fleet.toggle_subset_member(id);
-                        } else {
-                            self.fleet.focused = Some(id);
-                        }
-                        self.input_focus = InputFocus::Terminal;
-                    }
+        if let Some(strip) = layout.filmstrip
+            && strip.contains(mx, my)
+            && my >= strip.y + 6.0
+        {
+            let visible_rows = ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
+            let rel_idx = ((my - strip.y - 6.0) / FILMSTRIP_ROW_H).floor() as usize;
+            if rel_idx < visible_rows
+                && let Some(s) = self.fleet.sessions.get(self.filmstrip_scroll + rel_idx)
+            {
+                let id = s.id;
+                if self.modifiers.control_key() {
+                    self.fleet.toggle_subset_member(id);
+                } else {
+                    self.fleet.focused = Some(id);
                 }
-                return;
+                self.input_focus = InputFocus::Terminal;
             }
+            return;
         }
 
         for pane in &layout.panes {
@@ -1379,17 +1412,16 @@ impl FleetApp {
                     self.fleet.focused = Some(id);
                     if pane.header.contains(mx, my) {
                         let now = Instant::now();
-                        if let Some((prev_t, prev_id)) = self.last_click {
-                            if prev_id == id
-                                && now.duration_since(prev_t) < Duration::from_millis(350)
-                            {
-                                self.fleet.toggle_zoom();
-                                if self.fleet.zoomed.is_none() {
-                                    self.sync_page_to_focused();
-                                }
-                                self.last_click = None;
-                                return;
+                        if let Some((prev_t, prev_id)) = self.last_click
+                            && prev_id == id
+                            && now.duration_since(prev_t) < Duration::from_millis(350)
+                        {
+                            self.fleet.toggle_zoom();
+                            if self.fleet.zoomed.is_none() {
+                                self.sync_page_to_focused();
                             }
+                            self.last_click = None;
+                            return;
                         }
                         self.last_click = Some((now, id));
                     } else if pane.content.contains(mx, my) {
@@ -1434,7 +1466,11 @@ impl ApplicationHandler<UserEvent> for FleetApp {
             let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
             let scale = (window.scale_factor() as f32).clamp(1.0, 4.0);
             self.scale_factor = scale;
-            self.atlas = GlyphAtlas::new(self.atlas.font_size, scale, self.app_cfg.font_family.clone());
+            self.atlas = GlyphAtlas::new(
+                self.atlas.font_size,
+                scale,
+                self.app_cfg.font_family.clone(),
+            );
             let renderer = GpuRenderer::new(Arc::clone(&window)).expect("init wgpu renderer");
             self.window = Some(window);
             self.renderer = Some(renderer);
@@ -1466,7 +1502,8 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                 if let Some(r) = &mut self.renderer {
                     r.set_scale_factor(s);
                 }
-                self.atlas = GlyphAtlas::new(self.atlas.font_size, s, self.app_cfg.font_family.clone());
+                self.atlas =
+                    GlyphAtlas::new(self.atlas.font_size, s, self.app_cfg.font_family.clone());
                 self.last_pane_dims.clear();
                 self.request_redraw();
             }
@@ -1474,21 +1511,16 @@ impl ApplicationHandler<UserEvent> for FleetApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let inv = 1.0 / self.scale_factor.max(1.0);
                 self.cursor_pos = (position.x as f32 * inv, position.y as f32 * inv);
-                if let Some(sel) = self.selection {
-                    if sel.dragging {
-                        if let Some(layout) = &self.last_layout {
-                            if let Some(pane) =
-                                layout.panes.iter().find(|p| p.session_id == sel.session_id)
-                            {
-                                let cell =
-                                    self.pixel_to_cell(pane, self.cursor_pos.0, self.cursor_pos.1);
-                                if let Some(s) = &mut self.selection {
-                                    s.head = cell;
-                                }
-                                self.request_redraw();
-                            }
-                        }
+                if let Some(sel) = self.selection
+                    && sel.dragging
+                    && let Some(layout) = &self.last_layout
+                    && let Some(pane) = layout.panes.iter().find(|p| p.session_id == sel.session_id)
+                {
+                    let cell = self.pixel_to_cell(pane, self.cursor_pos.0, self.cursor_pos.1);
+                    if let Some(s) = &mut self.selection {
+                        s.head = cell;
                     }
+                    self.request_redraw();
                 }
                 self.update_hover_and_cursor();
             }
@@ -1561,7 +1593,8 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                         .map(|r| r.contains(mx, my))
                         .unwrap_or(false)
                     {
-                        let items_len = query_launcher(&self.fleet, &self.launcher_input.text).len();
+                        let items_len =
+                            query_launcher(&self.fleet, &self.launcher_input.text).len();
                         if items_len > 0 {
                             let step = lines.unsigned_abs().min(3);
                             self.launcher_selected = if lines < 0 {
@@ -1574,34 +1607,35 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                     }
                     return;
                 }
-                if let Some(strip) = self.last_layout.as_ref().and_then(|l| l.filmstrip) {
-                    if strip.contains(mx, my) {
-                        let visible_rows = ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
-                        let max_scroll = self.fleet.sessions.len().saturating_sub(visible_rows);
-                        self.filmstrip_scroll = if lines < 0 {
-                            self.filmstrip_scroll.saturating_sub(lines.unsigned_abs())
-                        } else {
-                            (self.filmstrip_scroll + lines as usize).min(max_scroll)
-                        };
-                        self.request_redraw();
-                        return;
-                    }
+                if let Some(strip) = self.last_layout.as_ref().and_then(|l| l.filmstrip)
+                    && strip.contains(mx, my)
+                {
+                    let visible_rows =
+                        ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
+                    let max_scroll = self.fleet.sessions.len().saturating_sub(visible_rows);
+                    self.filmstrip_scroll = if lines < 0 {
+                        self.filmstrip_scroll.saturating_sub(lines.unsigned_abs())
+                    } else {
+                        (self.filmstrip_scroll + lines as usize).min(max_scroll)
+                    };
+                    self.request_redraw();
+                    return;
                 }
                 // Shift+Wheel scrolls all targeted non-alt-screen panes together
                 if self.modifiers.shift_key() {
                     let targets = self.fleet.target_session_ids();
                     for id in targets {
-                        if let Some(s) = self.fleet.session(id) {
-                            if !s.is_alternate_screen() {
-                                if self.selection.map(|sel| sel.session_id) == Some(id) {
-                                    self.selection = None;
-                                }
-                                s.inner
-                                    .lock()
-                                    .unwrap()
-                                    .terminal
-                                    .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
+                        if let Some(s) = self.fleet.session(id)
+                            && !s.is_alternate_screen()
+                        {
+                            if self.selection.map(|sel| sel.session_id) == Some(id) {
+                                self.selection = None;
                             }
+                            s.inner
+                                .lock()
+                                .unwrap()
+                                .terminal
+                                .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
                         }
                     }
                     self.request_redraw();
@@ -1613,35 +1647,35 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                         .find(|p| p.outer.contains(mx, my))
                         .map(|p| p.session_id)
                 });
-                if let Some(id) = hovered_id.or(self.fleet.focused) {
-                    if let Some(s) = self.fleet.session(id) {
-                        if s.is_alternate_screen() {
-                            let arrow = if lines < 0 {
-                                Key::Named(NamedKey::ArrowUp)
-                            } else {
-                                Key::Named(NamedKey::ArrowDown)
-                            };
-                            let bytes = encode_key_for_session(
-                                &self.fleet,
-                                id,
-                                &arrow,
-                                self.modifiers,
-                                None,
-                                false,
-                            );
-                            for _ in 0..lines.unsigned_abs().min(5) {
-                                self.fleet.send_raw_bytes_to(id, &bytes);
-                            }
+                if let Some(id) = hovered_id.or(self.fleet.focused)
+                    && let Some(s) = self.fleet.session(id)
+                {
+                    if s.is_alternate_screen() {
+                        let arrow = if lines < 0 {
+                            Key::Named(NamedKey::ArrowUp)
                         } else {
-                            if self.selection.map(|sel| sel.session_id) == Some(id) {
-                                self.selection = None;
-                            }
-                            s.inner
-                                .lock()
-                                .unwrap()
-                                .terminal
-                                .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
+                            Key::Named(NamedKey::ArrowDown)
+                        };
+                        let bytes = encode_key_for_session(
+                            &self.fleet,
+                            id,
+                            &arrow,
+                            self.modifiers,
+                            None,
+                            false,
+                        );
+                        for _ in 0..lines.unsigned_abs().min(5) {
+                            self.fleet.send_raw_bytes_to(id, &bytes);
                         }
+                    } else {
+                        if self.selection.map(|sel| sel.session_id) == Some(id) {
+                            self.selection = None;
+                        }
+                        s.inner
+                            .lock()
+                            .unwrap()
+                            .terminal
+                            .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
                     }
                 }
                 self.request_redraw();
@@ -1674,10 +1708,10 @@ impl ApplicationHandler<UserEvent> for FleetApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.needs_redraw {
-            if let Some(w) = &self.window {
-                w.request_redraw();
-            }
+        if self.needs_redraw
+            && let Some(w) = &self.window
+        {
+            w.request_redraw();
         }
         let now = Instant::now();
         let mut next_wake: Option<Instant> = None;

@@ -87,13 +87,10 @@ impl AnsibleInventory {
                         group_order.push(grp.clone());
                     }
                     for expanded in expand_host_range(host_pattern) {
-                        group_hosts
-                            .entry(grp.clone())
-                            .or_default()
-                            .push(RawHost {
-                                alias: expanded,
-                                vars: vars.clone(),
-                            });
+                        group_hosts.entry(grp.clone()).or_default().push(RawHost {
+                            alias: expanded,
+                            vars: vars.clone(),
+                        });
                     }
                 }
             }
@@ -154,10 +151,10 @@ impl AnsibleInventory {
             let Some((groups, vars)) = merged_hosts.remove(&alias) else {
                 continue;
             };
-            if let Some(filter) = group_filter {
-                if !groups.contains(filter) {
-                    continue;
-                }
+            if let Some(filter) = group_filter
+                && !groups.contains(filter)
+            {
+                continue;
             }
 
             let (alias_host, alias_port) = split_host_port(&alias);
@@ -245,19 +242,19 @@ fn unquote(s: &str) -> String {
 }
 
 fn split_host_port(host: &str) -> (&str, Option<u16>) {
-    if let Some((h, p)) = host.rsplit_once(':') {
-        if let Ok(port) = p.parse::<u16>() {
-            return (h, Some(port));
-        }
+    if let Some((h, p)) = host.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (h, Some(port));
     }
     (host, None)
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
-    if let Some(stripped) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(stripped);
-        }
+    if let Some(stripped) = path.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(stripped);
     }
     PathBuf::from(path)
 }

@@ -111,8 +111,12 @@ pub enum HostKeyDecision {
 
 #[async_trait]
 pub trait HostKeyPrompt: Send + Sync {
-    async fn confirm_unknown_host(&self, host: &str, port: u16, fingerprint: &str)
-    -> HostKeyDecision;
+    async fn confirm_unknown_host(
+        &self,
+        host: &str,
+        port: u16,
+        fingerprint: &str,
+    ) -> HostKeyDecision;
 }
 
 /// Trust-on-first-use policy (only for automated tests or explicit user opt-in).

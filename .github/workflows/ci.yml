@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/libghostty-vt
-          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-${{ env.GHOSTTY_COMMIT }}-${{ env.ZIG_VERSION }}
+          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-baseline-${{ env.GHOSTTY_COMMIT }}-${{ env.ZIG_VERSION }}
 
       - name: Setup Zig
         if: steps.ghostty-cache.outputs.cache-hit != 'true'
@@ -58,7 +58,7 @@ jobs:
           git -C "${{ runner.temp }}/ghostty" init
           git -C "${{ runner.temp }}/ghostty" fetch --depth 1 https://github.com/ghostty-org/ghostty.git "${GHOSTTY_COMMIT}"
           git -C "${{ runner.temp }}/ghostty" checkout FETCH_HEAD
-          (cd "${{ runner.temp }}/ghostty" && zig build -Demit-lib-vt=true -Doptimize=ReleaseFast)
+          (cd "${{ runner.temp }}/ghostty" && zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dcpu=baseline)
           cp -a "${{ runner.temp }}/ghostty/zig-out/lib/." "${{ runner.temp }}/libghostty-vt/"
 
       - uses: dtolnay/rust-toolchain@stable

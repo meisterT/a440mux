@@ -1,4 +1,9 @@
-#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+#![allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code
+)]
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -135,8 +140,14 @@ pub const GHOSTTY_TERMINAL_DATA_TOTAL_ROWS: GhosttyTerminalData = 14;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: GhosttyTerminalData = 15;
 pub const GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE: GhosttyTerminalData = 32;
 
-pub type GhosttyTerminalWritePtyFn =
-    Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void, data: *const u8, len: usize)>;
+pub type GhosttyTerminalWritePtyFn = Option<
+    unsafe extern "C" fn(
+        terminal: GhosttyTerminal,
+        userdata: *mut c_void,
+        data: *const u8,
+        len: usize,
+    ),
+>;
 pub type GhosttyTerminalBellFn =
     Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void)>;
 pub type GhosttyTerminalTitleChangedFn =
@@ -221,8 +232,10 @@ pub const GHOSTTY_RENDER_STATE_DIRTY_FULL: GhosttyRenderStateDirty = 2;
 pub type GhosttyRenderStateCursorVisualStyle = c_int;
 pub const GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR: GhosttyRenderStateCursorVisualStyle = 0;
 pub const GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK: GhosttyRenderStateCursorVisualStyle = 1;
-pub const GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE: GhosttyRenderStateCursorVisualStyle = 2;
-pub const GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW: GhosttyRenderStateCursorVisualStyle = 3;
+pub const GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE: GhosttyRenderStateCursorVisualStyle =
+    2;
+pub const GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW:
+    GhosttyRenderStateCursorVisualStyle = 3;
 
 pub type GhosttyRenderStateData = c_int;
 pub const GHOSTTY_RENDER_STATE_DATA_COLS: GhosttyRenderStateData = 1;
@@ -632,7 +645,10 @@ mod tests {
                 rows: 24,
                 max_scrollback: 1000,
             };
-            assert_eq!(ghostty_terminal_new(ptr::null(), &mut term, opts), GHOSTTY_SUCCESS);
+            assert_eq!(
+                ghostty_terminal_new(ptr::null(), &mut term, opts),
+                GHOSTTY_SUCCESS
+            );
             assert!(!term.is_null());
 
             let msg = b"hello libghostty-vt\r\n";
@@ -640,7 +656,11 @@ mod tests {
 
             let mut cols: u16 = 0;
             assert_eq!(
-                ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_COLS, (&mut cols as *mut u16).cast()),
+                ghostty_terminal_get(
+                    term,
+                    GHOSTTY_TERMINAL_DATA_COLS,
+                    (&mut cols as *mut u16).cast()
+                ),
                 GHOSTTY_SUCCESS
             );
             assert_eq!(cols, 80);

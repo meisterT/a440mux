@@ -16,7 +16,10 @@ fn main() {
         })
         .or_else(|| {
             let candidate = PathBuf::from("/usr/local/lib");
-            candidate.join("libghostty-vt.so").exists().then_some(candidate)
+            candidate
+                .join("libghostty-vt.so")
+                .exists()
+                .then_some(candidate)
         });
 
     if let Some(dir) = &lib_dir {

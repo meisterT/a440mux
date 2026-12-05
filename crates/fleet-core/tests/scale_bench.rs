@@ -38,5 +38,8 @@ fn handles_100_concurrent_terminals_and_25_streaming_snapshots() {
         "[scale_bench] 100 terminals init={init_ms}ms, 100x50-line VT write={write_ms}ms, 25-pane snapshot={snap_ms}ms"
     );
     // Sanity bound even in unoptimized debug builds (release builds are ~10x faster)
-    assert!(snap_ms < 500, "25-pane snapshot took unexpectedly long: {snap_ms}ms");
+    assert!(
+        snap_ms < 500,
+        "25-pane snapshot took unexpectedly long: {snap_ms}ms"
+    );
 }

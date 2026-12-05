@@ -32,18 +32,17 @@ pub fn encode_key_for_session(
             Key::Character(c) => c.chars().next(),
             _ => None,
         };
-        if let Some(session) = fleet.session(id) {
-            if let Ok(encoded) = session
-                .inner
-                .lock()
-                .unwrap()
-                .terminal
-                .encode_key(gkey, gmods, clean_utf8, unshifted_cp, repeat)
-            {
-                if !encoded.is_empty() {
-                    return encoded;
-                }
-            }
+        if let Some(session) = fleet.session(id)
+            && let Ok(encoded) = session.inner.lock().unwrap().terminal.encode_key(
+                gkey,
+                gmods,
+                clean_utf8,
+                unshifted_cp,
+                repeat,
+            )
+            && !encoded.is_empty()
+        {
+            return encoded;
         }
     }
     encode_raw_key(key, mods, text)
@@ -158,15 +157,15 @@ pub fn encode_raw_key(key: &Key, mods: ModifiersState, text: Option<&str>) -> Ve
         return bytes.to_vec();
     }
 
-    if let Some(t) = text {
-        if !t.is_empty() {
-            let mut out = Vec::with_capacity(t.len() + 1);
-            if alt {
-                out.push(0x1b);
-            }
-            out.extend_from_slice(t.as_bytes());
-            return out;
+    if let Some(t) = text
+        && !t.is_empty()
+    {
+        let mut out = Vec::with_capacity(t.len() + 1);
+        if alt {
+            out.push(0x1b);
         }
+        out.extend_from_slice(t.as_bytes());
+        return out;
     }
     Vec::new()
 }

@@ -12,19 +12,10 @@ use crate::{
     TransportSession,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct LocalPtyTransport {
     pub program: Option<String>,
     pub args: Vec<String>,
-}
-
-impl Default for LocalPtyTransport {
-    fn default() -> Self {
-        Self {
-            program: None,
-            args: Vec::new(),
-        }
-    }
 }
 
 struct LocalPtyHandle {
@@ -116,7 +107,10 @@ impl Transport for LocalPtyTransport {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        if evt_tx.send(TransportEvent::Data(buf[..n].to_vec())).is_err() {
+                        if evt_tx
+                            .send(TransportEvent::Data(buf[..n].to_vec()))
+                            .is_err()
+                        {
                             break;
                         }
                     }

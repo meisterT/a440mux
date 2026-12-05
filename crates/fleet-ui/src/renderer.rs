@@ -101,6 +101,7 @@ impl DrawList {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn text(
         &mut self,
         atlas: &mut GlyphAtlas,
@@ -281,6 +282,12 @@ impl DrawList {
                 _pad: 0,
             });
         }
+    }
+}
+
+impl Default for DrawList {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

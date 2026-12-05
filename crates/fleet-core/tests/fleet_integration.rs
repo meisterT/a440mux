@@ -33,15 +33,15 @@ async fn connects_10_ephemeral_ssh_hosts_and_broadcasts() {
         servers.push(srv);
     }
 
-    let tmp_kh = std::env::temp_dir().join(format!(
-        "a440mux_test_known_hosts_{}",
-        std::process::id()
-    ));
+    let tmp_kh =
+        std::env::temp_dir().join(format!("a440mux_test_known_hosts_{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp_kh);
 
-    let mut auth = AuthConfig::default();
-    auth.use_agent = false;
-    auth.allow_none_auth = true;
+    let auth = AuthConfig {
+        use_agent: false,
+        allow_none_auth: true,
+        ..Default::default()
+    };
 
     let transport = Arc::new(SshTransport::new(
         KnownHosts::open(tmp_kh.clone()),
@@ -118,15 +118,15 @@ async fn connects_through_multi_hop_proxy_jump() {
         .await
         .unwrap();
 
-    let tmp_kh = std::env::temp_dir().join(format!(
-        "a440mux_test_proxyjump_kh_{}",
-        std::process::id()
-    ));
+    let tmp_kh =
+        std::env::temp_dir().join(format!("a440mux_test_proxyjump_kh_{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp_kh);
 
-    let mut auth = AuthConfig::default();
-    auth.use_agent = false;
-    auth.allow_none_auth = true;
+    let auth = AuthConfig {
+        use_agent: false,
+        allow_none_auth: true,
+        ..Default::default()
+    };
 
     let transport = Arc::new(
         SshTransport::new(

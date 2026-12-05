@@ -25,7 +25,7 @@ impl EphemeralSshServer {
     pub async fn spawn(host_name: impl Into<String>) -> std::io::Result<Self> {
         let host_name = host_name.into();
         let key = PrivateKey::random(&mut rand_core_rng(), Algorithm::Ed25519)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let public_key = key.public_key().clone();
 
         let config = Arc::new(russh::server::Config {
@@ -164,7 +164,11 @@ impl russh::server::Handler for MockSshHandler {
                         break;
                     }
                     Ok(n) => {
-                        if handle.data(chan_id, buf[..n].to_vec().into()).await.is_err() {
+                        if handle
+                            .data(chan_id, buf[..n].to_vec().into())
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }

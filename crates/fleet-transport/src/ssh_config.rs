@@ -138,10 +138,10 @@ impl SshConfig {
                     }
                 }
                 "port" => {
-                    if block.port.is_none() {
-                        if let Ok(p) = val.parse::<u16>() {
-                            block.port = Some(p);
-                        }
+                    if block.port.is_none()
+                        && let Ok(p) = val.parse::<u16>()
+                    {
+                        block.port = Some(p);
                     }
                 }
                 "identityfile" => {
@@ -160,10 +160,10 @@ impl SshConfig {
                     }
                 }
                 "serveraliveinterval" => {
-                    if block.server_alive_interval.is_none() {
-                        if let Ok(secs) = val.parse::<u64>() {
-                            block.server_alive_interval = Some(secs);
-                        }
+                    if block.server_alive_interval.is_none()
+                        && let Ok(secs) = val.parse::<u64>()
+                    {
+                        block.server_alive_interval = Some(secs);
                     }
                 }
                 _ => {}
@@ -248,10 +248,12 @@ impl SshConfig {
         let mut out = Vec::new();
         for block in &self.blocks {
             for pat in &block.patterns {
-                if !pat.contains('*') && !pat.contains('?') && !pat.starts_with('!') {
-                    if !out.contains(pat) {
-                        out.push(pat.clone());
-                    }
+                if !pat.contains('*')
+                    && !pat.contains('?')
+                    && !pat.starts_with('!')
+                    && !out.contains(pat)
+                {
+                    out.push(pat.clone());
                 }
             }
         }
@@ -290,15 +292,15 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
-    if path == "~" {
-        if let Some(home) = dirs::home_dir() {
-            return home;
-        }
+    if path == "~"
+        && let Some(home) = dirs::home_dir()
+    {
+        return home;
     }
-    if let Some(stripped) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(stripped);
-        }
+    if let Some(stripped) = path.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(stripped);
     }
     PathBuf::from(path)
 }
@@ -422,6 +424,9 @@ mod tests {
         assert_eq!(canary.port, 22);
         assert_eq!(canary.proxy_jump, vec!["bastion.internal"]);
 
-        assert_eq!(cfg.list_concrete_hosts(), vec!["web-01", "bastion.internal"]);
+        assert_eq!(
+            cfg.list_concrete_hosts(),
+            vec!["web-01", "bastion.internal"]
+        );
     }
 }

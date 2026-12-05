@@ -274,12 +274,7 @@ impl FleetManager {
         rt: &tokio::runtime::Handle,
         host: HostEntry,
     ) -> Result<SessionId, FleetError> {
-        let next_id = self
-            .sessions
-            .iter()
-            .map(|s| s.id.0 + 1)
-            .max()
-            .unwrap_or(0);
+        let next_id = self.sessions.iter().map(|s| s.id.0 + 1).max().unwrap_or(0);
         let id = SessionId(next_id);
         let term = Terminal::new(
             self.initial_size.cols,
@@ -703,13 +698,15 @@ mod tests {
     use fleet_transport::{ConnectionSpec, TransportSession};
     use tokio::sync::mpsc;
 
+    type SentLog = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
     struct RecordingTransport {
-        sent: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+        sent: SentLog,
     }
 
     struct RecordingHandle {
         alias: String,
-        sent: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+        sent: SentLog,
         evt_tx: mpsc::UnboundedSender<TransportEvent>,
     }
 

@@ -43,7 +43,11 @@ pub fn draw_box_or_block(
     // Dashed horizontal / vertical lines
     match ch {
         '┄' | '┅' | '┈' | '┉' | '╌' | '╍' => {
-            let t = if matches!(ch, '┅' | '┉' | '╍') { thick } else { thin };
+            let t = if matches!(ch, '┅' | '┉' | '╍') {
+                thick
+            } else {
+                thin
+            };
             let n = match ch {
                 '╌' | '╍' => 2,
                 '┄' | '┅' => 3,
@@ -65,7 +69,11 @@ pub fn draw_box_or_block(
             return true;
         }
         '┆' | '┇' | '┊' | '┋' | '╎' | '╏' => {
-            let t = if matches!(ch, '┇' | '┋' | '╏') { thick } else { thin };
+            let t = if matches!(ch, '┇' | '┋' | '╏') {
+                thick
+            } else {
+                thin
+            };
             let n = match ch {
                 '╎' | '╏' => 2,
                 '┆' | '┇' => 3,
@@ -88,19 +96,79 @@ pub fn draw_box_or_block(
         }
         // Rounded corners (drawn cleanly with crisp light arms + slight corner trim)
         '╭' => {
-            draw_arms(dl, x, y, cw, ch_h, mx, my, thin, thick, Line::None, Line::Light, Line::None, Line::Light, color);
+            draw_arms(
+                dl,
+                x,
+                y,
+                cw,
+                ch_h,
+                mx,
+                my,
+                thin,
+                thick,
+                Line::None,
+                Line::Light,
+                Line::None,
+                Line::Light,
+                color,
+            );
             return true;
         }
         '╮' => {
-            draw_arms(dl, x, y, cw, ch_h, mx, my, thin, thick, Line::None, Line::Light, Line::Light, Line::None, color);
+            draw_arms(
+                dl,
+                x,
+                y,
+                cw,
+                ch_h,
+                mx,
+                my,
+                thin,
+                thick,
+                Line::None,
+                Line::Light,
+                Line::Light,
+                Line::None,
+                color,
+            );
             return true;
         }
         '╯' => {
-            draw_arms(dl, x, y, cw, ch_h, mx, my, thin, thick, Line::Light, Line::None, Line::Light, Line::None, color);
+            draw_arms(
+                dl,
+                x,
+                y,
+                cw,
+                ch_h,
+                mx,
+                my,
+                thin,
+                thick,
+                Line::Light,
+                Line::None,
+                Line::Light,
+                Line::None,
+                color,
+            );
             return true;
         }
         '╰' => {
-            draw_arms(dl, x, y, cw, ch_h, mx, my, thin, thick, Line::Light, Line::None, Line::None, Line::Light, color);
+            draw_arms(
+                dl,
+                x,
+                y,
+                cw,
+                ch_h,
+                mx,
+                my,
+                thin,
+                thick,
+                Line::Light,
+                Line::None,
+                Line::None,
+                Line::Light,
+                color,
+            );
             return true;
         }
         _ => {}
@@ -109,7 +177,9 @@ pub fn draw_box_or_block(
     let Some((up, down, left, right)) = box_arms(ch) else {
         return false;
     };
-    draw_arms(dl, x, y, cw, ch_h, mx, my, thin, thick, up, down, left, right, color);
+    draw_arms(
+        dl, x, y, cw, ch_h, mx, my, thin, thick, up, down, left, right, color,
+    );
     true
 }
 
@@ -125,71 +195,375 @@ fn draw_block(
     let half_w = cw * 0.5;
     let half_h = ch_h * 0.5;
     match ch {
-        '▀' => dl.rect(Rect { x, y, w: cw, h: half_h }, color),
-        '▁' => dl.rect(Rect { x, y: y + ch_h * 7.0 / 8.0, w: cw, h: ch_h / 8.0 }, color),
-        '▂' => dl.rect(Rect { x, y: y + ch_h * 6.0 / 8.0, w: cw, h: ch_h * 2.0 / 8.0 }, color),
-        '▃' => dl.rect(Rect { x, y: y + ch_h * 5.0 / 8.0, w: cw, h: ch_h * 3.0 / 8.0 }, color),
-        '▄' => dl.rect(Rect { x, y: y + half_h, w: cw, h: ch_h - half_h }, color),
-        '▅' => dl.rect(Rect { x, y: y + ch_h * 3.0 / 8.0, w: cw, h: ch_h * 5.0 / 8.0 }, color),
-        '▆' => dl.rect(Rect { x, y: y + ch_h * 2.0 / 8.0, w: cw, h: ch_h * 6.0 / 8.0 }, color),
-        '▇' => dl.rect(Rect { x, y: y + ch_h / 8.0, w: cw, h: ch_h * 7.0 / 8.0 }, color),
-        '█' => dl.rect(Rect { x, y, w: cw, h: ch_h }, color),
-        '▉' => dl.rect(Rect { x, y, w: cw * 7.0 / 8.0, h: ch_h }, color),
-        '▊' => dl.rect(Rect { x, y, w: cw * 6.0 / 8.0, h: ch_h }, color),
-        '▋' => dl.rect(Rect { x, y, w: cw * 5.0 / 8.0, h: ch_h }, color),
-        '▌' => dl.rect(Rect { x, y, w: half_w, h: ch_h }, color),
-        '▍' => dl.rect(Rect { x, y, w: cw * 3.0 / 8.0, h: ch_h }, color),
-        '▎' => dl.rect(Rect { x, y, w: cw * 2.0 / 8.0, h: ch_h }, color),
-        '▏' => dl.rect(Rect { x, y, w: (cw / 8.0).max(1.0), h: ch_h }, color),
-        '▐' => dl.rect(Rect { x: x + half_w, y, w: cw - half_w, h: ch_h }, color),
+        '▀' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw,
+                h: half_h,
+            },
+            color,
+        ),
+        '▁' => dl.rect(
+            Rect {
+                x,
+                y: y + ch_h * 7.0 / 8.0,
+                w: cw,
+                h: ch_h / 8.0,
+            },
+            color,
+        ),
+        '▂' => dl.rect(
+            Rect {
+                x,
+                y: y + ch_h * 6.0 / 8.0,
+                w: cw,
+                h: ch_h * 2.0 / 8.0,
+            },
+            color,
+        ),
+        '▃' => dl.rect(
+            Rect {
+                x,
+                y: y + ch_h * 5.0 / 8.0,
+                w: cw,
+                h: ch_h * 3.0 / 8.0,
+            },
+            color,
+        ),
+        '▄' => dl.rect(
+            Rect {
+                x,
+                y: y + half_h,
+                w: cw,
+                h: ch_h - half_h,
+            },
+            color,
+        ),
+        '▅' => dl.rect(
+            Rect {
+                x,
+                y: y + ch_h * 3.0 / 8.0,
+                w: cw,
+                h: ch_h * 5.0 / 8.0,
+            },
+            color,
+        ),
+        '▆' => dl.rect(
+            Rect {
+                x,
+                y: y + ch_h * 2.0 / 8.0,
+                w: cw,
+                h: ch_h * 6.0 / 8.0,
+            },
+            color,
+        ),
+        '▇' => dl.rect(
+            Rect {
+                x,
+                y: y + ch_h / 8.0,
+                w: cw,
+                h: ch_h * 7.0 / 8.0,
+            },
+            color,
+        ),
+        '█' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▉' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw * 7.0 / 8.0,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▊' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw * 6.0 / 8.0,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▋' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw * 5.0 / 8.0,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▌' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: half_w,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▍' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw * 3.0 / 8.0,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▎' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw * 2.0 / 8.0,
+                h: ch_h,
+            },
+            color,
+        ),
+        '▏' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: (cw / 8.0).max(1.0),
+                h: ch_h,
+            },
+            color,
+        ),
+        '▐' => dl.rect(
+            Rect {
+                x: x + half_w,
+                y,
+                w: cw - half_w,
+                h: ch_h,
+            },
+            color,
+        ),
         '░' => {
             let mut c = color;
             c[3] *= 0.25;
-            dl.rect(Rect { x, y, w: cw, h: ch_h }, c);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: cw,
+                    h: ch_h,
+                },
+                c,
+            );
         }
         '▒' => {
             let mut c = color;
             c[3] *= 0.50;
-            dl.rect(Rect { x, y, w: cw, h: ch_h }, c);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: cw,
+                    h: ch_h,
+                },
+                c,
+            );
         }
         '▓' => {
             let mut c = color;
             c[3] *= 0.75;
-            dl.rect(Rect { x, y, w: cw, h: ch_h }, c);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: cw,
+                    h: ch_h,
+                },
+                c,
+            );
         }
-        '▔' => dl.rect(Rect { x, y, w: cw, h: (ch_h / 8.0).max(1.0) }, color),
+        '▔' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: cw,
+                h: (ch_h / 8.0).max(1.0),
+            },
+            color,
+        ),
         '▕' => {
             let w = (cw / 8.0).max(1.0);
-            dl.rect(Rect { x: x + cw - w, y, w, h: ch_h }, color);
+            dl.rect(
+                Rect {
+                    x: x + cw - w,
+                    y,
+                    w,
+                    h: ch_h,
+                },
+                color,
+            );
         }
         // Quadrants U+2596..=U+259F (UL, UR, LL, LR)
-        '▖' => dl.rect(Rect { x, y: y + half_h, w: half_w, h: ch_h - half_h }, color),
-        '▗' => dl.rect(Rect { x: x + half_w, y: y + half_h, w: cw - half_w, h: ch_h - half_h }, color),
-        '▘' => dl.rect(Rect { x, y, w: half_w, h: half_h }, color),
+        '▖' => dl.rect(
+            Rect {
+                x,
+                y: y + half_h,
+                w: half_w,
+                h: ch_h - half_h,
+            },
+            color,
+        ),
+        '▗' => dl.rect(
+            Rect {
+                x: x + half_w,
+                y: y + half_h,
+                w: cw - half_w,
+                h: ch_h - half_h,
+            },
+            color,
+        ),
+        '▘' => dl.rect(
+            Rect {
+                x,
+                y,
+                w: half_w,
+                h: half_h,
+            },
+            color,
+        ),
         '▙' => {
-            dl.rect(Rect { x, y, w: half_w, h: ch_h }, color);
-            dl.rect(Rect { x: x + half_w, y: y + half_h, w: cw - half_w, h: ch_h - half_h }, color);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: half_w,
+                    h: ch_h,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: x + half_w,
+                    y: y + half_h,
+                    w: cw - half_w,
+                    h: ch_h - half_h,
+                },
+                color,
+            );
         }
         '▚' => {
-            dl.rect(Rect { x, y, w: half_w, h: half_h }, color);
-            dl.rect(Rect { x: x + half_w, y: y + half_h, w: cw - half_w, h: ch_h - half_h }, color);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: half_w,
+                    h: half_h,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: x + half_w,
+                    y: y + half_h,
+                    w: cw - half_w,
+                    h: ch_h - half_h,
+                },
+                color,
+            );
         }
         '▛' => {
-            dl.rect(Rect { x, y, w: cw, h: half_h }, color);
-            dl.rect(Rect { x, y: y + half_h, w: half_w, h: ch_h - half_h }, color);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: cw,
+                    h: half_h,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x,
+                    y: y + half_h,
+                    w: half_w,
+                    h: ch_h - half_h,
+                },
+                color,
+            );
         }
         '▜' => {
-            dl.rect(Rect { x, y, w: cw, h: half_h }, color);
-            dl.rect(Rect { x: x + half_w, y: y + half_h, w: cw - half_w, h: ch_h - half_h }, color);
+            dl.rect(
+                Rect {
+                    x,
+                    y,
+                    w: cw,
+                    h: half_h,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: x + half_w,
+                    y: y + half_h,
+                    w: cw - half_w,
+                    h: ch_h - half_h,
+                },
+                color,
+            );
         }
-        '▝' => dl.rect(Rect { x: x + half_w, y, w: cw - half_w, h: half_h }, color),
+        '▝' => dl.rect(
+            Rect {
+                x: x + half_w,
+                y,
+                w: cw - half_w,
+                h: half_h,
+            },
+            color,
+        ),
         '▞' => {
-            dl.rect(Rect { x: x + half_w, y, w: cw - half_w, h: half_h }, color);
-            dl.rect(Rect { x, y: y + half_h, w: half_w, h: ch_h - half_h }, color);
+            dl.rect(
+                Rect {
+                    x: x + half_w,
+                    y,
+                    w: cw - half_w,
+                    h: half_h,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x,
+                    y: y + half_h,
+                    w: half_w,
+                    h: ch_h - half_h,
+                },
+                color,
+            );
         }
         '▟' => {
-            dl.rect(Rect { x, y: y + half_h, w: cw, h: ch_h - half_h }, color);
-            dl.rect(Rect { x: x + half_w, y, w: cw - half_w, h: half_h }, color);
+            dl.rect(
+                Rect {
+                    x,
+                    y: y + half_h,
+                    w: cw,
+                    h: ch_h - half_h,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: x + half_w,
+                    y,
+                    w: cw - half_w,
+                    h: half_h,
+                },
+                color,
+            );
         }
         _ => return false,
     }
@@ -231,13 +605,42 @@ fn draw_arms(
             let t = if up == Line::Heavy { thick } else { thin };
             let half = (t * 0.5).floor();
             let end_y = my + (hh - half_hh);
-            dl.rect(Rect { x: mx - half, y, w: t, h: (end_y - y).max(1.0) }, color);
+            dl.rect(
+                Rect {
+                    x: mx - half,
+                    y,
+                    w: t,
+                    h: (end_y - y).max(1.0),
+                },
+                color,
+            );
         }
         Line::Double => {
             let off = gap;
-            let end_y = my + if left == Line::Double || right == Line::Double { off } else { thin * 0.5 };
-            dl.rect(Rect { x: mx - off - thin * 0.5, y, w: thin, h: (end_y - y).max(1.0) }, color);
-            dl.rect(Rect { x: mx + off - thin * 0.5, y, w: thin, h: (end_y - y).max(1.0) }, color);
+            let end_y = my
+                + if left == Line::Double || right == Line::Double {
+                    off
+                } else {
+                    thin * 0.5
+                };
+            dl.rect(
+                Rect {
+                    x: mx - off - thin * 0.5,
+                    y,
+                    w: thin,
+                    h: (end_y - y).max(1.0),
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: mx + off - thin * 0.5,
+                    y,
+                    w: thin,
+                    h: (end_y - y).max(1.0),
+                },
+                color,
+            );
         }
     }
     match down {
@@ -246,13 +649,42 @@ fn draw_arms(
             let t = if down == Line::Heavy { thick } else { thin };
             let half = (t * 0.5).floor();
             let start_y = my - half_hh;
-            dl.rect(Rect { x: mx - half, y: start_y, w: t, h: (y + ch_h - start_y).max(1.0) }, color);
+            dl.rect(
+                Rect {
+                    x: mx - half,
+                    y: start_y,
+                    w: t,
+                    h: (y + ch_h - start_y).max(1.0),
+                },
+                color,
+            );
         }
         Line::Double => {
             let off = gap;
-            let start_y = my - if left == Line::Double || right == Line::Double { off } else { thin * 0.5 };
-            dl.rect(Rect { x: mx - off - thin * 0.5, y: start_y, w: thin, h: (y + ch_h - start_y).max(1.0) }, color);
-            dl.rect(Rect { x: mx + off - thin * 0.5, y: start_y, w: thin, h: (y + ch_h - start_y).max(1.0) }, color);
+            let start_y = my
+                - if left == Line::Double || right == Line::Double {
+                    off
+                } else {
+                    thin * 0.5
+                };
+            dl.rect(
+                Rect {
+                    x: mx - off - thin * 0.5,
+                    y: start_y,
+                    w: thin,
+                    h: (y + ch_h - start_y).max(1.0),
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: mx + off - thin * 0.5,
+                    y: start_y,
+                    w: thin,
+                    h: (y + ch_h - start_y).max(1.0),
+                },
+                color,
+            );
         }
     }
 
@@ -263,13 +695,42 @@ fn draw_arms(
             let t = if left == Line::Heavy { thick } else { thin };
             let half = (t * 0.5).floor();
             let end_x = mx + (vw - half_vw);
-            dl.rect(Rect { x, y: my - half, w: (end_x - x).max(1.0), h: t }, color);
+            dl.rect(
+                Rect {
+                    x,
+                    y: my - half,
+                    w: (end_x - x).max(1.0),
+                    h: t,
+                },
+                color,
+            );
         }
         Line::Double => {
             let off = gap;
-            let end_x = mx + if up == Line::Double || down == Line::Double { off } else { thin * 0.5 };
-            dl.rect(Rect { x, y: my - off - thin * 0.5, w: (end_x - x).max(1.0), h: thin }, color);
-            dl.rect(Rect { x, y: my + off - thin * 0.5, w: (end_x - x).max(1.0), h: thin }, color);
+            let end_x = mx
+                + if up == Line::Double || down == Line::Double {
+                    off
+                } else {
+                    thin * 0.5
+                };
+            dl.rect(
+                Rect {
+                    x,
+                    y: my - off - thin * 0.5,
+                    w: (end_x - x).max(1.0),
+                    h: thin,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x,
+                    y: my + off - thin * 0.5,
+                    w: (end_x - x).max(1.0),
+                    h: thin,
+                },
+                color,
+            );
         }
     }
     match right {
@@ -278,13 +739,42 @@ fn draw_arms(
             let t = if right == Line::Heavy { thick } else { thin };
             let half = (t * 0.5).floor();
             let start_x = mx - half_vw;
-            dl.rect(Rect { x: start_x, y: my - half, w: (x + cw - start_x).max(1.0), h: t }, color);
+            dl.rect(
+                Rect {
+                    x: start_x,
+                    y: my - half,
+                    w: (x + cw - start_x).max(1.0),
+                    h: t,
+                },
+                color,
+            );
         }
         Line::Double => {
             let off = gap;
-            let start_x = mx - if up == Line::Double || down == Line::Double { off } else { thin * 0.5 };
-            dl.rect(Rect { x: start_x, y: my - off - thin * 0.5, w: (x + cw - start_x).max(1.0), h: thin }, color);
-            dl.rect(Rect { x: start_x, y: my + off - thin * 0.5, w: (x + cw - start_x).max(1.0), h: thin }, color);
+            let start_x = mx
+                - if up == Line::Double || down == Line::Double {
+                    off
+                } else {
+                    thin * 0.5
+                };
+            dl.rect(
+                Rect {
+                    x: start_x,
+                    y: my - off - thin * 0.5,
+                    w: (x + cw - start_x).max(1.0),
+                    h: thin,
+                },
+                color,
+            );
+            dl.rect(
+                Rect {
+                    x: start_x,
+                    y: my + off - thin * 0.5,
+                    w: (x + cw - start_x).max(1.0),
+                    h: thin,
+                },
+                color,
+            );
         }
     }
 }

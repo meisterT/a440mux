@@ -152,10 +152,10 @@ pub fn compute_layout(
             let cols = cols.clamp(1, max_cols.max(1));
             let rows = n.div_ceil(cols).max(1);
 
-            let cell_w = ((body.w - PANE_GAP * (cols.saturating_sub(1) as f32)) / cols as f32)
-                .max(40.0);
-            let cell_h = ((body.h - PANE_GAP * (rows.saturating_sub(1) as f32)) / rows as f32)
-                .max(40.0);
+            let cell_w =
+                ((body.w - PANE_GAP * (cols.saturating_sub(1) as f32)) / cols as f32).max(40.0);
+            let cell_h =
+                ((body.h - PANE_GAP * (rows.saturating_sub(1) as f32)) / rows as f32).max(40.0);
 
             let mut panes = Vec::with_capacity(n);
             for (idx, &sid) in visible.iter().enumerate() {

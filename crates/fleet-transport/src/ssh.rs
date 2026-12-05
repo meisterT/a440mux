@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 use crate::known_hosts::{HostKeyStatus, KnownHosts};
 use crate::ssh_config::SshConfig;
 use crate::{
-    AuthConfig, ConnectionSpec, HostKeyDecision, HostKeyPrompt, PtySize, Transport,
-    TransportError, TransportEvent, TransportHandle, TransportSession,
+    AuthConfig, ConnectionSpec, HostKeyDecision, HostKeyPrompt, PtySize, Transport, TransportError,
+    TransportEvent, TransportHandle, TransportSession,
 };
 
 const MAX_PROXY_JUMP_HOPS: usize = 8;
@@ -67,7 +67,10 @@ impl SshTransport {
     }
 
     /// Expand a `ProxyJump` list (including any nested `ProxyJump` defined on jump hosts in `~/.ssh/config`).
-    fn resolve_jump_chain(&self, raw_jumps: &[String]) -> Result<Vec<ConnectionSpec>, TransportError> {
+    fn resolve_jump_chain(
+        &self,
+        raw_jumps: &[String],
+    ) -> Result<Vec<ConnectionSpec>, TransportError> {
         let mut chain = Vec::new();
         for raw in raw_jumps {
             self.expand_jump_hop(raw, &mut chain, 0)?;
@@ -115,9 +118,7 @@ pub fn parse_jump_spec(raw: &str, ssh_config: &SshConfig) -> ConnectionSpec {
 
     let (host_alias, port_override) = if let Some(rest) = host_port.strip_prefix('[') {
         if let Some((bracketed, after)) = rest.split_once(']') {
-            let port = after
-                .strip_prefix(':')
-                .and_then(|p| p.parse::<u16>().ok());
+            let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
             (bracketed, port)
         } else {
             (host_port, None)
@@ -156,7 +157,10 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
-        match self.known_hosts.verify(&self.host, self.port, server_public_key) {
+        match self
+            .known_hosts
+            .verify(&self.host, self.port, server_public_key)
+        {
             HostKeyStatus::Trusted => Ok(true),
             HostKeyStatus::Unknown { fingerprint } => {
                 match self
@@ -165,9 +169,11 @@ impl client::Handler for ClientHandler {
                     .await
                 {
                     HostKeyDecision::TrustAndSave => {
-                        let _ = self
-                            .known_hosts
-                            .trust_and_save(&self.host, self.port, server_public_key);
+                        let _ = self.known_hosts.trust_and_save(
+                            &self.host,
+                            self.port,
+                            server_public_key,
+                        );
                         Ok(true)
                     }
                     HostKeyDecision::TrustOnce => Ok(true),
@@ -227,40 +233,47 @@ async fn authenticate_session(
 ) -> Result<(), TransportError> {
     // 1. Try ssh-agent if SSH_AUTH_SOCK is present
     #[cfg(unix)]
-    if auth.use_agent {
-        if let Ok(sock) = std::env::var("SSH_AUTH_SOCK") {
-            if let Ok(mut agent) = AgentClient::connect_uds(&sock).await {
-                if let Ok(identities) = agent.request_identities().await {
-                    let hash_alg = session.best_supported_rsa_hash().await.ok().flatten().flatten();
-                    for pubkey in identities {
-                        if let Ok(res) = session
-                            .authenticate_publickey_with(&spec.user, pubkey, hash_alg, &mut agent)
-                            .await
-                        {
-                            if res.success() {
-                                return Ok(());
-                            }
-                        }
-                    }
-                }
+    if auth.use_agent
+        && let Ok(sock) = std::env::var("SSH_AUTH_SOCK")
+        && let Ok(mut agent) = AgentClient::connect_uds(&sock).await
+        && let Ok(identities) = agent.request_identities().await
+    {
+        let hash_alg = session
+            .best_supported_rsa_hash()
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+        for pubkey in identities {
+            if let Ok(res) = session
+                .authenticate_publickey_with(&spec.user, pubkey, hash_alg, &mut agent)
+                .await
+                && res.success()
+            {
+                return Ok(());
             }
         }
     }
 
     // 2. Try configured identity files + standard defaults
     let mut candidate_keys: Vec<PathBuf> = spec.identity_files.clone();
-    if candidate_keys.is_empty() {
-        if let Some(home) = dirs::home_dir() {
-            for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
-                let p = home.join(".ssh").join(name);
-                if p.exists() {
-                    candidate_keys.push(p);
-                }
+    if candidate_keys.is_empty()
+        && let Some(home) = dirs::home_dir()
+    {
+        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+            let p = home.join(".ssh").join(name);
+            if p.exists() {
+                candidate_keys.push(p);
             }
         }
     }
 
-    let hash_alg = session.best_supported_rsa_hash().await.ok().flatten().flatten();
+    let hash_alg = session
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .flatten()
+        .flatten();
     for key_path in candidate_keys {
         if !key_path.exists() {
             continue;
@@ -277,10 +290,9 @@ async fn authenticate_session(
             if let Ok(res) = session
                 .authenticate_publickey(&spec.user, key_with_hash)
                 .await
+                && res.success()
             {
-                if res.success() {
-                    return Ok(());
-                }
+                return Ok(());
             }
         }
     }
@@ -298,12 +310,11 @@ async fn authenticate_session(
     }
 
     // 4. None auth (useful for mock test servers)
-    if auth.allow_none_auth {
-        if let Ok(res) = session.authenticate_none(&spec.user).await {
-            if res.success() {
-                return Ok(());
-            }
-        }
+    if auth.allow_none_auth
+        && let Ok(res) = session.authenticate_none(&spec.user).await
+        && res.success()
+    {
+        return Ok(());
     }
 
     Err(TransportError::AuthFailed(format!(

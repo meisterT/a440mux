@@ -30,7 +30,10 @@ impl CliTheme {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "a440mux", about = "Modern multi-host SSH fleet terminal powered by libghostty-vt")]
+#[command(
+    name = "a440mux",
+    about = "Modern multi-host SSH fleet terminal powered by libghostty-vt"
+)]
 struct Cli {
     /// SSH host aliases (resolved via ~/.ssh/config) or [user@]host[:port] targets
     hosts: Vec<String>,
@@ -108,7 +111,12 @@ fn main() -> anyhow::Result<()> {
         Option<mpsc::UnboundedReceiver<HostKeyChallenge>>,
         bool,
     ) = if let Some(n) = cli.local {
-        (Arc::new(LocalPtyTransport::default()), demo_local_hosts(n), None, true)
+        (
+            Arc::new(LocalPtyTransport::default()),
+            demo_local_hosts(n),
+            None,
+            true,
+        )
     } else if let Some(ansible_path) = cli.ansible {
         let hosts = AnsibleInventory::new(ansible_path, cli.group).list_hosts()?;
         let (t, rx) = make_ssh_transport(cli.tofu);
@@ -119,7 +127,12 @@ fn main() -> anyhow::Result<()> {
         let (t, rx) = make_ssh_transport(cli.tofu);
         (t, hosts, rx, false)
     } else {
-        (Arc::new(LocalPtyTransport::default()), demo_local_hosts(4), None, true)
+        (
+            Arc::new(LocalPtyTransport::default()),
+            demo_local_hosts(4),
+            None,
+            true,
+        )
     };
 
     let overrides = CliOverrides {

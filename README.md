@@ -6,23 +6,23 @@ A ClusterSSH replacement written in Rust, built on `libghostty-vt`, `russh`, and
 
 <br clear="left" />
 
-It connects to a group of hosts over SSH directly in-process (no local `ssh` child processes or PTYs per host), broadcasts keystrokes across them, and highlights where output diverges so you can spot broken or outlier machines immediately.
+`a440mux` connects to your hosts over SSH in-process (no local `ssh` child processes or PTYs per host), broadcasts keystrokes across them, and highlights where output diverges. The name comes from A440, the concert tuning pitch — when a group of machines is supposed to be in tune, it helps to see which one isn't.
 
 ![a440mux on 12 DOMjudge judgehosts: broadcast checks spot a failed judgedaemon, an old kernel, a full disk, and a missing pypy3; the judgedaemon and pypy3 get fixed](docs/demo-domjudge.gif)
 
-Twelve DOMjudge judgehosts (simulated): one broadcast command per check, and the odd host lights up. Narrow to it, fix it, then confirm across the fleet.
+Twelve simulated DOMjudge judgehosts: running checks across all of them highlights the misbehaving hosts so you can isolate and fix them.
 
 ## What it does
 
-- Speaks SSH natively via `russh`: reads `~/.ssh/config` (including `ProxyJump` and `Include`), authenticates via `ssh-agent` or identity files, and verifies `~/.ssh/known_hosts` with an interactive prompt (or `--tofu`).
-- Starts in broadcast-all mode; switch to a single host or a custom subset (`Ctrl+Click`) at any time.
-- Diffs visible panes inline, normalizing out shell prompts, hostnames, IPs, timestamps, and PIDs so actual differences stand out. Clicking `Outliers`, `Fail`, `Disc`, or `Auth` in the top bar narrows broadcast to just those hosts.
-- Supports paginated grids (5×5 by default), a Focus + Filmstrip layout for larger fleets, scrollback search across all hosts, and Tokyo Day / Tokyo Dark themes.
-- Takes hosts from CLI arguments (`~/.ssh/config` aliases or `[user@]host[:port]`), Ansible INI inventories (`--ansible`), or local shells (`--local N`) for testing.
+- Speaks SSH directly via `russh`, reading `~/.ssh/config` (including `ProxyJump` and `Include`), authenticating through `ssh-agent` or identity files, and verifying `~/.ssh/known_hosts` with an interactive prompt or `--tofu`.
+- Broadcasts to all hosts by default, or narrows to one host or a subset via `Ctrl+Click`, `@tag`, or glob patterns.
+- Diffs panes inline across up to 64 connected hosts (visible panes first), normalizing out shell prompts, hostnames, IPs, timestamps, and PIDs. Clicking `Outliers`, `Fail`, `Disc`, or `Auth` in the top bar targets those hosts. Exit-code tracking (`Fail`) uses OSC 133 shell integration, while password detection (`Auth`) and diffing work with any shell.
+- Supports paginated grids (5×5 by default), a Focus + Filmstrip layout for larger groups of hosts, scrollback search across all panes, and Tokyo Day / Tokyo Dark themes.
+- Takes hosts from CLI arguments (`~/.ssh/config` aliases or `[user@]host[:port]`), Ansible INI inventories (`--ansible`, combinable with extra CLI hosts), or local shells (`--local N`, the default when run with no arguments).
 
 ## Install
 
-Prebuilt Linux tarballs and Debian/Ubuntu `.deb` packages (`x86_64` and `arm64`, with `libghostty-vt` linked statically) are available on the [Releases](https://github.com/meisterT/a440mux/releases) page:
+Prebuilt Linux tarballs and Debian/Ubuntu `.deb` packages are available on the [Releases](https://github.com/meisterT/a440mux/releases) page. They target `x86_64` and `arm64` on glibc 2.35+ (Debian 12+, Ubuntu 22.04+) with `libghostty-vt` linked statically.
 
 ```bash
 # Debian / Ubuntu
@@ -35,7 +35,7 @@ install -m 755 a440mux-*/a440mux ~/.local/bin/
 
 ### Building from source
 
-You need a compiled `libghostty-vt` from [Ghostty](https://github.com/ghostty-org/ghostty). The build script looks in `$LIBGHOSTTY_VT_LIB_DIR`, `~/ghostty/zig-out/lib`, and `/usr/local/lib` automatically. Set `LIBGHOSTTY_VT_STATIC=1` to link statically.
+You need a compiled `libghostty-vt` from [Ghostty](https://github.com/ghostty-org/ghostty) (`zig build -Demit-lib-vt=true -Doptimize=ReleaseFast`) and standard Linux GUI dev libraries (`pkg-config`, `libfontconfig1-dev`, `libx11-dev`, `libxkbcommon-dev`, `libwayland-dev`). The build script looks in `$LIBGHOSTTY_VT_LIB_DIR`, `~/ghostty/zig-out/lib`, and `/usr/local/lib` automatically. Set `LIBGHOSTTY_VT_STATIC=1` to link statically.
 
 ```bash
 cargo build --release --bin a440mux
@@ -45,20 +45,20 @@ cargo test --workspace
 ## Usage
 
 ```bash
-# Try it locally with 4 shells (no SSH needed)
+# Try it locally with 4 shells (no SSH needed, also the default with no args)
 a440mux --local 4
 
 # Connect using ~/.ssh/config aliases or direct targets
 a440mux web-01 web-02 admin@db-01:2222
 
-# Load from an Ansible INI inventory
+# Load from an Ansible INI inventory (optionally plus extra hosts)
 a440mux --ansible ./inventory.ini --group web
 
 # Dark theme, smaller grid pages, auto-trust unknown host keys
 a440mux web-01 web-02 --theme tokyo-dark --max-cols 3 --max-rows 3 --tofu
 ```
 
-Run `a440mux --help` for the full flag list. Theme and font size changes are saved to `~/.config/a440mux/config.toml`.
+Run `a440mux --help` for the full flag list. Theme, font size, and diff toggles are saved to `~/.config/a440mux/config.toml`, where you can also set `font_family`, `max_scrollback`, `max_cols`, and `max_rows`.
 
 ## Shortcuts
 

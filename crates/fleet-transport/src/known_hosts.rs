@@ -1,14 +1,14 @@
 //! Strict `~/.ssh/known_hosts` verification and trust persistence.
 //! Supports plain hostnames, `[host]:port`, wildcards (`*`, `?`, `!`), `@revoked`/`@cert-authority`
-//! markers, and OpenSSH `|1|...` hashed entries.
+//! markers, and OpenSSH `|1|...` HMAC-SHA1 hashed entries.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
-use russh::keys::{HashAlg, PublicKey};
+use russh::keys::known_hosts::learn_known_hosts_path;
+use russh::keys::{Algorithm, HashAlg, PublicKey};
 
 static KNOWN_HOSTS_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -51,6 +51,38 @@ impl KnownHosts {
         &self.path
     }
 
+    /// Return the key algorithms already saved in `known_hosts` for `(host, port)` so the SSH
+    /// client can prefer them during key negotiation (matching OpenSSH behavior for older ECDSA/RSA entries).
+    pub fn saved_key_algorithms(&self, host: &str, port: u16) -> Vec<Algorithm> {
+        let Ok(content) = fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        let mut algs = Vec::new();
+        for raw_line in content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("@revoked")
+                || trimmed.starts_with("@cert-authority")
+            {
+                continue;
+            }
+            let Some((patterns_str, key_str)) = split_first_ws(trimmed) else {
+                continue;
+            };
+            if !host_patterns_match(patterns_str, host, port) {
+                continue;
+            }
+            if let Ok(k) = PublicKey::from_openssh(key_str) {
+                let alg = k.algorithm();
+                if !algs.contains(&alg) {
+                    algs.push(alg);
+                }
+            }
+        }
+        algs
+    }
+
     pub fn verify(&self, host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
         let actual_fp = key.fingerprint(HashAlg::Sha256).to_string();
         let content = match fs::read_to_string(&self.path) {
@@ -71,8 +103,6 @@ impl KnownHosts {
 
         let mut matched_trusted = false;
         let mut first_mismatch_line: Option<usize> = None;
-        let mut has_hashed_entries = false;
-        let mut revoked_lines = std::collections::BTreeSet::new();
 
         for (idx, raw_line) in content.lines().enumerate() {
             let line_no = idx + 1;
@@ -84,7 +114,6 @@ impl KnownHosts {
             let (marker, rest) = if let Some(after) = trimmed.strip_prefix("@revoked")
                 && after.starts_with(char::is_whitespace)
             {
-                revoked_lines.insert(line_no);
                 (Some("revoked"), after.trim_start())
             } else if let Some(after) = trimmed.strip_prefix("@cert-authority")
                 && after.starts_with(char::is_whitespace)
@@ -101,11 +130,6 @@ impl KnownHosts {
             let Some((patterns_str, key_str)) = split_first_ws(rest) else {
                 continue;
             };
-
-            if patterns_str.starts_with("|1|") {
-                has_hashed_entries = true;
-                continue;
-            }
 
             if !host_patterns_match(patterns_str, host, port) {
                 continue;
@@ -136,36 +160,6 @@ impl KnownHosts {
                 matched_trusted = true;
             } else {
                 first_mismatch_line.get_or_insert(line_no);
-            }
-        }
-
-        // Also check OpenSSH `|1|...` hashed entries via russh's HMAC-SHA1 matcher.
-        if has_hashed_entries {
-            match known_host_keys_path(host, port, &self.path) {
-                Ok(entries) => {
-                    for (line_no, entry_key) in entries {
-                        if revoked_lines.contains(&line_no) {
-                            if entry_key.key_data() == key.key_data() {
-                                return HostKeyStatus::Mismatch {
-                                    line: line_no,
-                                    actual_fingerprint: actual_fp,
-                                };
-                            }
-                            continue;
-                        }
-                        if entry_key.key_data() == key.key_data() {
-                            matched_trusted = true;
-                        } else {
-                            first_mismatch_line.get_or_insert(line_no);
-                        }
-                    }
-                }
-                Err(_) => {
-                    return HostKeyStatus::Mismatch {
-                        line: 0,
-                        actual_fingerprint: actual_fp,
-                    };
-                }
             }
         }
 
@@ -206,8 +200,11 @@ fn split_first_ws(s: &str) -> Option<(&str, &str)> {
 fn host_patterns_match(patterns_csv: &str, host: &str, port: u16) -> bool {
     let host_lower = host.to_ascii_lowercase();
     let bracketed = format!("[{host_lower}]:{port}");
-    let mut matched = false;
+    if let Some(rest) = patterns_csv.strip_prefix("|1|") {
+        return hashed_host_matches(rest, &host_lower, &bracketed, port);
+    }
 
+    let mut matched = false;
     for raw_pat in patterns_csv.split(',') {
         let pat = raw_pat.trim().to_ascii_lowercase();
         if pat.is_empty() {
@@ -230,6 +227,131 @@ fn host_patterns_match(patterns_csv: &str, host: &str, port: u16) -> bool {
         }
     }
     matched
+}
+
+fn hashed_host_matches(rest: &str, host_lower: &str, bracketed: &str, port: u16) -> bool {
+    let Some((salt_b64, expected_b64)) = rest.split_once('|') else {
+        return false;
+    };
+    let (Some(salt), Some(expected)) = (b64_decode(salt_b64), b64_decode(expected_b64)) else {
+        return false;
+    };
+    if expected.len() != 20 {
+        return false;
+    }
+    let check =
+        |target: &str| hmac_sha1(&salt, target.as_bytes()).as_slice() == expected.as_slice();
+    if port == 22 {
+        check(host_lower) || check(bracketed)
+    } else {
+        check(bracketed)
+    }
+}
+
+fn b64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let digest = sha1(key);
+        k_block[..20].copy_from_slice(&digest);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(data);
+    let inner_hash = sha1(&inner);
+
+    let mut outer = [0u8; 84];
+    outer[..64].copy_from_slice(&opad);
+    outer[64..].copy_from_slice(&inner_hash);
+    sha1(&outer)
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -272,8 +394,32 @@ mod tests {
             .clone()
     }
 
+    fn b64_encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
     #[test]
-    fn known_hosts_fails_closed_supports_wildcards_revoked_and_alg_mismatch() {
+    fn known_hosts_fails_closed_supports_wildcards_revoked_hashed_and_alg_mismatch() {
         let path = std::env::temp_dir().join(format!(
             "a440mux_test_known_hosts_{}.txt",
             std::process::id()
@@ -284,19 +430,35 @@ mod tests {
             curve: russh::keys::EcdsaCurve::NistP256,
         });
 
+        let salt = b"0123456789abcdef0123";
+        let hashed_host = format!(
+            "|1|{}|{}",
+            b64_encode(salt),
+            b64_encode(&hmac_sha1(salt, b"hashed.other.org"))
+        );
+        let revoked_hashed = format!(
+            "|1|{}|{}",
+            b64_encode(salt),
+            b64_encode(&hmac_sha1(salt, b"revoked-hashed.other.org"))
+        );
+
         let content = format!(
-            "*.example.com,!bad.example.com {}\n\
+            "# comment line 1\n\
+             *.example.com,!bad.example.com {}\n\
              @revoked revoked.example.com {}\n\
              alg-host.other.org {}\n\
-             corrupt.other.org ssh-ed25519 NOT_VALID_BASE64\n",
+             corrupt.other.org ssh-ed25519 NOT_VALID_BASE64\n\
+             {hashed_host} {}\n\
+             @revoked {revoked_hashed} {}\n",
             ed1.to_openssh().unwrap(),
             ed1.to_openssh().unwrap(),
             ecdsa.to_openssh().unwrap(),
+            ed1.to_openssh().unwrap(),
+            ed1.to_openssh().unwrap(),
         );
         fs::write(&path, content).unwrap();
         let kh = KnownHosts::open(path.clone());
 
-        // Wildcard matches web.example.com, negated excludes bad.example.com
         assert_eq!(
             kh.verify("web.example.com", 22, &ed1),
             HostKeyStatus::Trusted
@@ -305,24 +467,30 @@ mod tests {
             kh.verify("bad.example.com", 22, &ed1),
             HostKeyStatus::Unknown { .. }
         ));
-
-        // @revoked is refused as Mismatch (even though line 1's wildcard matched ed1!)
         assert!(matches!(
             kh.verify("revoked.example.com", 22, &ed1),
-            HostKeyStatus::Mismatch { line: 2, .. }
-        ));
-
-        // Different key algorithm for known host is Mismatch (prevents --tofu MITM)
-        assert!(matches!(
-            kh.verify("alg-host.other.org", 22, &ed2),
             HostKeyStatus::Mismatch { line: 3, .. }
         ));
-
-        // Corrupt matching line fails closed as Mismatch
         assert!(matches!(
-            kh.verify("corrupt.other.org", 22, &ed1),
+            kh.verify("alg-host.other.org", 22, &ed2),
             HostKeyStatus::Mismatch { line: 4, .. }
         ));
+        assert!(matches!(
+            kh.verify("corrupt.other.org", 22, &ed1),
+            HostKeyStatus::Mismatch { line: 5, .. }
+        ));
+        assert_eq!(
+            kh.verify("hashed.other.org", 22, &ed1),
+            HostKeyStatus::Trusted
+        );
+        assert!(matches!(
+            kh.verify("revoked-hashed.other.org", 22, &ed1),
+            HostKeyStatus::Mismatch { line: 7, .. }
+        ));
+        assert_eq!(
+            kh.saved_key_algorithms("alg-host.other.org", 22),
+            vec![ecdsa.algorithm()]
+        );
 
         let _ = fs::remove_file(&path);
     }

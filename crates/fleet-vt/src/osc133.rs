@@ -16,6 +16,9 @@ pub enum CommandPhase {
 pub struct ShellIntegrationState {
     pub phase: CommandPhase,
     pub last_exit_code: Option<i32>,
+    /// Incremented on every OSC 133;D marker (including bare 133;D) so callers can distinguish
+    /// a cleared exit code from shells that don't emit OSC 133.
+    pub exit_code_seq: u64,
     pub waiting_for_password: bool,
 }
 
@@ -193,6 +196,7 @@ impl Osc133Tracker {
                 self.integration.last_exit_code = parts
                     .next()
                     .and_then(|code_str| code_str.trim().parse::<i32>().ok());
+                self.integration.exit_code_seq = self.integration.exit_code_seq.wrapping_add(1);
             }
             _ => {}
         }

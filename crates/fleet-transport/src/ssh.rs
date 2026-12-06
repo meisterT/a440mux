@@ -57,11 +57,36 @@ impl SshTransport {
         }
     }
 
-    fn make_client_config(spec: &ConnectionSpec) -> Arc<client::Config> {
+    fn make_client_config(&self, spec: &ConnectionSpec) -> Arc<client::Config> {
         let mut config = client::Config::default();
         if spec.keepalive_interval_secs > 0 {
             config.keepalive_interval = Some(Duration::from_secs(spec.keepalive_interval_secs));
             config.keepalive_max = 3;
+        }
+        // Prefer host-key algorithms already saved in known_hosts for this host (matching OpenSSH),
+        // so servers with older ECDSA/RSA entries negotiate their known key instead of failing.
+        let saved = self
+            .known_hosts
+            .saved_key_algorithms(&spec.hostname, spec.port);
+        if !saved.is_empty() {
+            let defaults = config.preferred.key.as_ref();
+            let mut reordered = Vec::with_capacity(defaults.len());
+            for alg in defaults {
+                let matches_saved = saved.iter().any(|s| {
+                    s == alg
+                        || (matches!(s, russh::keys::Algorithm::Rsa { .. })
+                            && matches!(alg, russh::keys::Algorithm::Rsa { .. }))
+                });
+                if matches_saved {
+                    reordered.push(alg.clone());
+                }
+            }
+            for alg in defaults {
+                if !reordered.contains(alg) {
+                    reordered.push(alg.clone());
+                }
+            }
+            config.preferred.key = std::borrow::Cow::Owned(reordered);
         }
         Arc::new(config)
     }
@@ -337,7 +362,7 @@ impl Transport for SshTransport {
         const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
         let session = if spec.proxy_jump.is_empty() {
-            let config = Self::make_client_config(spec);
+            let config = self.make_client_config(spec);
             let handler = self.make_handler(spec);
             let addr = format_socket_target(&spec.hostname, spec.port);
             let tcp =
@@ -355,7 +380,7 @@ impl Transport for SshTransport {
         } else {
             let hops = self.resolve_jump_chain(&spec.proxy_jump)?;
             for (idx, hop) in hops.iter().enumerate() {
-                let hop_cfg = Self::make_client_config(hop);
+                let hop_cfg = self.make_client_config(hop);
                 let hop_handler = self.make_handler(hop);
                 let mut hop_session = if idx == 0 {
                     let addr = format_socket_target(&hop.hostname, hop.port);
@@ -419,7 +444,7 @@ impl Transport for SshTransport {
                     ))
                 })?;
 
-            let target_cfg = Self::make_client_config(spec);
+            let target_cfg = self.make_client_config(spec);
             let target_handler = self.make_handler(spec);
             let mut s = client::connect_stream(target_cfg, tunnel.into_stream(), target_handler)
                 .await

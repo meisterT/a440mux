@@ -183,9 +183,9 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
         }
     }
 
-    // 3. `connect <host>` (case-insensitive prefix)
-    if q.len() > 8
-        && q[..8].eq_ignore_ascii_case("connect ")
+    // 3. `connect <host>` (case-insensitive prefix, UTF-8 safe)
+    if q.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("connect "))
         && let Some(host_alias) = Some(q[8..].trim()).filter(|h| !h.is_empty())
     {
         items.push(LauncherItem {

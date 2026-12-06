@@ -93,6 +93,7 @@ pub struct SessionInner {
     pub state: ConnectionState,
     pub last_output_at: Instant,
     pub last_exit_code: Option<i32>,
+    pub last_osc_exit_seq: u64,
     pub waiting_for_password: bool,
     pub handle: Option<Arc<dyn TransportHandle>>,
     pub generation: u64,
@@ -240,6 +241,7 @@ impl FleetManager {
                     .checked_sub(Duration::from_secs(10))
                     .unwrap_or_else(Instant::now),
                 last_exit_code: None,
+                last_osc_exit_seq: 0,
                 waiting_for_password: false,
                 handle: None,
                 generation: 0,
@@ -300,6 +302,7 @@ impl FleetManager {
                 .checked_sub(Duration::from_secs(10))
                 .unwrap_or_else(Instant::now),
             last_exit_code: None,
+            last_osc_exit_seq: 0,
             waiting_for_password: false,
             handle: None,
             generation: 0,
@@ -499,8 +502,9 @@ impl FleetManager {
                                         }
                                         guard.last_output_at = Instant::now();
                                         let si = guard.terminal.shell_integration().clone();
-                                        if let Some(code) = si.last_exit_code {
-                                            guard.last_exit_code = Some(code);
+                                        if si.exit_code_seq != guard.last_osc_exit_seq {
+                                            guard.last_osc_exit_seq = si.exit_code_seq;
+                                            guard.last_exit_code = si.last_exit_code;
                                         }
                                         guard.waiting_for_password = si.waiting_for_password;
                                         guard.state = if si.waiting_for_password {

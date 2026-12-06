@@ -315,6 +315,30 @@ impl FleetApp {
         self.show_toast(format!("Theme: {}", self.theme.kind.name()));
     }
 
+    fn toggle_inline_diff(&mut self) {
+        self.inline_diff = !self.inline_diff;
+        self.app_cfg.inline_diff = self.inline_diff;
+        let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        self.show_toast(format!(
+            "Inline Diff Highlight: {}",
+            if self.inline_diff { "ON" } else { "OFF" }
+        ));
+    }
+
+    fn toggle_normalize_diff(&mut self) {
+        self.fleet.normalize_diff = !self.fleet.normalize_diff;
+        self.app_cfg.normalize_diff = self.fleet.normalize_diff;
+        let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        self.show_toast(format!(
+            "Diff Normalization: {}",
+            if self.fleet.normalize_diff {
+                "ON"
+            } else {
+                "OFF"
+            }
+        ));
+    }
+
     fn set_font_size(&mut self, next: f32) {
         let clamped = next.clamp(8.0, 28.0);
         if (clamped - self.atlas.font_size).abs() < 0.01 {
@@ -905,28 +929,8 @@ impl FleetApp {
                 };
             }
             Key::Character(c) if c.eq_ignore_ascii_case("t") => self.toggle_theme(),
-            Key::Character(c) if c.eq_ignore_ascii_case("d") => {
-                self.inline_diff = !self.inline_diff;
-                self.app_cfg.inline_diff = self.inline_diff;
-                let _ = self.app_cfg.save_to(&AppConfig::default_path());
-                self.show_toast(format!(
-                    "Inline Diff Highlight: {}",
-                    if self.inline_diff { "ON" } else { "OFF" }
-                ));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("n") => {
-                self.fleet.normalize_diff = !self.fleet.normalize_diff;
-                self.app_cfg.normalize_diff = self.fleet.normalize_diff;
-                let _ = self.app_cfg.save_to(&AppConfig::default_path());
-                self.show_toast(format!(
-                    "Diff Normalization: {}",
-                    if self.fleet.normalize_diff {
-                        "ON"
-                    } else {
-                        "OFF"
-                    }
-                ));
-            }
+            Key::Character(c) if c.eq_ignore_ascii_case("d") => self.toggle_inline_diff(),
+            Key::Character(c) if c.eq_ignore_ascii_case("n") => self.toggle_normalize_diff(),
             Key::Character(c) if c.eq_ignore_ascii_case("r") => {
                 self.reconnect_disconnected_targets()
             }
@@ -1338,24 +1342,8 @@ impl FleetApp {
                 self.sync_page_to_focused();
                 self.show_toast(format!("Targeted {count} host(s)"));
             }
-            LauncherAction::ToggleNormalize => {
-                self.fleet.normalize_diff = !self.fleet.normalize_diff;
-                self.show_toast(format!(
-                    "Diff Normalization: {}",
-                    if self.fleet.normalize_diff {
-                        "ON"
-                    } else {
-                        "OFF"
-                    }
-                ));
-            }
-            LauncherAction::ToggleInlineDiff => {
-                self.inline_diff = !self.inline_diff;
-                self.show_toast(format!(
-                    "Inline Diff Highlight: {}",
-                    if self.inline_diff { "ON" } else { "OFF" }
-                ));
-            }
+            LauncherAction::ToggleNormalize => self.toggle_normalize_diff(),
+            LauncherAction::ToggleInlineDiff => self.toggle_inline_diff(),
             LauncherAction::ToggleTheme => self.toggle_theme(),
             LauncherAction::ReconnectTargets => self.reconnect_disconnected_targets(),
             LauncherAction::ForceReconnectFocused => {
@@ -1444,7 +1432,7 @@ impl FleetApp {
                         }
                     }
                     HudAction::Filter(f) => self.apply_filter_with_toast(f),
-                    HudAction::ToggleInlineDiff => self.inline_diff = !self.inline_diff,
+                    HudAction::ToggleInlineDiff => self.toggle_inline_diff(),
                     HudAction::CycleScope => self.fleet.cycle_broadcast_scope(),
                     HudAction::Unzoom => {
                         self.fleet.zoomed = None;

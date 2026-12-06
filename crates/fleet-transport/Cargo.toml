@@ -8,8 +8,10 @@ description = "Pluggable async transport layer (russh SSH, ssh_config, known_hos
 [dependencies]
 async-trait.workspace = true
 dirs.workspace = true
+hmac.workspace = true
 portable-pty.workspace = true
 russh.workspace = true
+sha1.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true

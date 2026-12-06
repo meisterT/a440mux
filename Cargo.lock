@@ -1038,8 +1038,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "dirs",
+ "hmac",
  "portable-pty",
  "russh",
+ "sha1",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",

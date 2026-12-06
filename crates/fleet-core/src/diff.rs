@@ -314,9 +314,8 @@ pub fn compute_viewport_diff(
                 .collect();
             ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
             let top = ranked[0];
-            let second_count = ranked.get(1).map(|r| r.1).unwrap_or(0);
-            // Pick unique plurality (count >= 2 and strictly ahead of runner-up); otherwise fall back to focused REF
-            let entry = if top.1 >= 2 && top.1 > second_count {
+            // Pick strict majority (>50% of panes); otherwise fall back to focused REF / deterministic top
+            let entry = if top.1 * 2 > panes.len() {
                 (top.0.to_string(), top.2.to_string(), true)
             } else {
                 any_tie_fallback = true;

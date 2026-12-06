@@ -219,6 +219,7 @@ pub struct FleetManager {
     connect_semaphore: Arc<tokio::sync::Semaphore>,
     initial_size: PtySize,
     max_scrollback: usize,
+    next_session_id: usize,
 }
 
 impl FleetManager {
@@ -252,6 +253,7 @@ impl FleetManager {
         }
 
         let focused = sessions.first().map(|s| s.id);
+        let next_session_id = sessions.len();
         Ok(Self {
             sessions,
             focused,
@@ -264,6 +266,7 @@ impl FleetManager {
             connect_semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTS)),
             initial_size,
             max_scrollback,
+            next_session_id,
         })
     }
 
@@ -282,8 +285,8 @@ impl FleetManager {
         rt: &tokio::runtime::Handle,
         host: HostEntry,
     ) -> Result<SessionId, FleetError> {
-        let next_id = self.sessions.iter().map(|s| s.id.0 + 1).max().unwrap_or(0);
-        let id = SessionId(next_id);
+        let id = SessionId(self.next_session_id);
+        self.next_session_id += 1;
         let term = Terminal::new(
             self.initial_size.cols,
             self.initial_size.rows,

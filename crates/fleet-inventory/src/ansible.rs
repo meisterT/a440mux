@@ -83,12 +83,12 @@ impl AnsibleInventory {
                     }
                 }
                 Section::Hosts(grp) => {
-                    let mut parts = line.split_whitespace();
-                    let Some(host_pattern) = parts.next() else {
+                    let tokens = split_host_tokens(line);
+                    let Some(host_pattern) = tokens.first().map(String::as_str) else {
                         continue;
                     };
                     let mut vars = BTreeMap::new();
-                    for token in parts {
+                    for token in tokens.iter().skip(1) {
                         if let Some((k, v)) = token.split_once('=') {
                             vars.insert(k.trim().to_string(), unquote(v.trim()));
                         }
@@ -179,13 +179,13 @@ impl AnsibleInventory {
             }
 
             let (alias_host, alias_port) = split_host_port(&alias);
-            let lookup_key = vars
+            let explicit_host = vars
                 .get("ansible_host")
-                .map(String::as_str)
-                .unwrap_or(alias_host);
+                .or_else(|| vars.get("ansible_ssh_host"));
+            let lookup_key = explicit_host.map(String::as_str).unwrap_or(alias_host);
             let ssh = ssh_config.resolve(lookup_key);
 
-            let hostname = if let Some(h) = vars.get("ansible_host") {
+            let hostname = if let Some(h) = explicit_host {
                 if ssh.hostname != lookup_key {
                     ssh.hostname
                 } else {
@@ -196,10 +196,15 @@ impl AnsibleInventory {
             };
             let port = vars
                 .get("ansible_port")
+                .or_else(|| vars.get("ansible_ssh_port"))
                 .and_then(|p| p.parse::<u16>().ok())
                 .or(alias_port)
                 .unwrap_or(ssh.port);
-            let user = vars.get("ansible_user").cloned().unwrap_or(ssh.user);
+            let user = vars
+                .get("ansible_user")
+                .or_else(|| vars.get("ansible_ssh_user"))
+                .cloned()
+                .unwrap_or(ssh.user);
             let identity_files = vars
                 .get("ansible_ssh_private_key_file")
                 .map(|p| vec![expand_tilde(p)])
@@ -287,6 +292,36 @@ fn strip_inline_comment(line: &str) -> &str {
 
 fn unquote(s: &str) -> String {
     s.trim_matches('"').trim_matches('\'').to_string()
+}
+
+/// Split an Ansible host line into whitespace-separated tokens while preserving quoted values with spaces.
+fn split_host_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+                cur.push(ch);
+            }
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                cur.push(ch);
+            }
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
 }
 
 fn split_host_port(host: &str) -> (&str, Option<u16>) {

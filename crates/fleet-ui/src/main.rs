@@ -118,13 +118,15 @@ fn main() -> anyhow::Result<()> {
             None,
             true,
         )
-    } else if let Some(ansible_path) = cli.ansible {
-        let hosts = AnsibleInventory::new(ansible_path, cli.group).list_hosts()?;
-        let (t, rx) = make_ssh_transport(cli.tofu);
-        (t, hosts, rx, false)
-    } else if !cli.hosts.is_empty() {
-        let ssh_inv = SshConfigInventory::load_default();
-        let hosts = cli.hosts.iter().map(|h| ssh_inv.resolve_host(h)).collect();
+    } else if cli.ansible.is_some() || !cli.hosts.is_empty() {
+        let mut hosts = Vec::new();
+        if let Some(ansible_path) = cli.ansible {
+            hosts.extend(AnsibleInventory::new(ansible_path, cli.group).list_hosts()?);
+        }
+        if !cli.hosts.is_empty() {
+            let ssh_inv = SshConfigInventory::load_default();
+            hosts.extend(cli.hosts.iter().map(|h| ssh_inv.resolve_host(h)));
+        }
         let (t, rx) = make_ssh_transport(cli.tofu);
         (t, hosts, rx, false)
     } else {

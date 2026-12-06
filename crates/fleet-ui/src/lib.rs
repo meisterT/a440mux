@@ -864,9 +864,26 @@ impl FleetApp {
         if !shift {
             return false;
         }
+        let is_bound_ctrl_shift = matches!(
+            key,
+            Key::Named(NamedKey::Enter)
+                | Key::Character(_)
+                    if matches!(key, Key::Named(NamedKey::Enter))
+                        || matches!(
+                            key,
+                            Key::Character(c)
+                                if matches!(
+                                    c.to_ascii_lowercase().as_str(),
+                                    "?" | "/" | "k" | "b" | "f" | "t" | "d" | "n" | "r" | "w" | "c" | "v" | "!" | "1" | "@" | "2"
+                                )
+                        )
+        );
+        if !is_bound_ctrl_shift {
+            return false;
+        }
         if repeat {
-            // Swallow held repeats on Ctrl+Shift shortcuts so holding Ctrl+Shift+W/T never cascades
-            return matches!(key, Key::Named(NamedKey::Enter) | Key::Character(_));
+            // Swallow held repeats on bound Ctrl+Shift shortcuts so holding Ctrl+Shift+W/T never cascades
+            return true;
         }
 
         match key {
@@ -890,6 +907,8 @@ impl FleetApp {
             Key::Character(c) if c.eq_ignore_ascii_case("t") => self.toggle_theme(),
             Key::Character(c) if c.eq_ignore_ascii_case("d") => {
                 self.inline_diff = !self.inline_diff;
+                self.app_cfg.inline_diff = self.inline_diff;
+                let _ = self.app_cfg.save_to(&AppConfig::default_path());
                 self.show_toast(format!(
                     "Inline Diff Highlight: {}",
                     if self.inline_diff { "ON" } else { "OFF" }
@@ -897,6 +916,8 @@ impl FleetApp {
             }
             Key::Character(c) if c.eq_ignore_ascii_case("n") => {
                 self.fleet.normalize_diff = !self.fleet.normalize_diff;
+                self.app_cfg.normalize_diff = self.fleet.normalize_diff;
+                let _ = self.app_cfg.save_to(&AppConfig::default_path());
                 self.show_toast(format!(
                     "Diff Normalization: {}",
                     if self.fleet.normalize_diff {

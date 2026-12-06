@@ -161,12 +161,16 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
         }
     }
 
-    // 2. Glob pattern targeting (e.g. `web-0[1-9]`, `node-*`)
+    // 2. Glob pattern targeting (e.g. `web-0[1-9]`, `node-*`) — case-insensitive
     if q.contains('*') || q.contains('?') || q.contains('[') {
+        let q_lower = q.to_ascii_lowercase();
         let matched: Vec<SessionId> = fleet
             .sessions
             .iter()
-            .filter(|s| glob_match(q, &s.host.alias) || glob_match(q, &s.host.hostname))
+            .filter(|s| {
+                glob_match(&q_lower, &s.host.alias.to_ascii_lowercase())
+                    || glob_match(&q_lower, &s.host.hostname.to_ascii_lowercase())
+            })
             .map(|s| s.id)
             .collect();
         if !matched.is_empty() {
@@ -179,9 +183,10 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
         }
     }
 
-    // 3. `connect <host>`
-    if let Some(host_alias) = q.strip_prefix("connect ").map(str::trim)
-        && !host_alias.is_empty()
+    // 3. `connect <host>` (case-insensitive prefix)
+    if q.len() > 8
+        && q[..8].eq_ignore_ascii_case("connect ")
+        && let Some(host_alias) = Some(q[8..].trim()).filter(|h| !h.is_empty())
     {
         items.push(LauncherItem {
             label: format!("Connect '{host_alias}'"),

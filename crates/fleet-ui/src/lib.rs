@@ -1791,10 +1791,16 @@ impl ApplicationHandler<UserEvent> for FleetApp {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let unshifted = event.key_without_modifiers();
+                let is_modifier_key = matches!(
+                    event.logical_key,
+                    Key::Named(
+                        NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Super
+                    )
+                );
                 let is_quit_chord = self.modifiers.control_key()
                     && self.modifiers.shift_key()
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("q"));
-                if !is_quit_chord {
+                if !is_quit_chord && !is_modifier_key {
                     self.quit_confirm_at = None;
                 }
                 self.handle_key(

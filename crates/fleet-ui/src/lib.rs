@@ -1031,6 +1031,9 @@ impl FleetApp {
     }
 
     fn move_focus_direction(&mut self, dx: f32, dy: f32) {
+        if self.fleet.zoomed.is_some() {
+            return;
+        }
         let Some(layout) = &self.last_layout else {
             return;
         };

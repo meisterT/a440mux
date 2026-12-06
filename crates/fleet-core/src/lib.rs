@@ -341,9 +341,6 @@ impl FleetManager {
         }
         if let BroadcastScope::Subset(set) = &mut self.scope {
             set.remove(&id);
-            if set.is_empty() {
-                self.scope = BroadcastScope::Single;
-            }
         }
         if self.focused == Some(id) {
             self.focused = self

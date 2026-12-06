@@ -136,7 +136,7 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
     let q = raw_query.trim();
     let mut items = Vec::new();
 
-    // 1. `@tag` group targeting (e.g. `@prod`, `@web`)
+    // 1. `@tag` group targeting (e.g. `@prod`, `@web`) — exact tag match so `@prod` never hits `nonprod`
     if let Some(tag) = q.strip_prefix('@') {
         let tag_lower = tag.to_ascii_lowercase();
         let matched: Vec<SessionId> = fleet
@@ -147,7 +147,7 @@ pub fn query_launcher(fleet: &FleetManager, raw_query: &str) -> Vec<LauncherItem
                     || s.host
                         .tags
                         .iter()
-                        .any(|t| t.to_ascii_lowercase().contains(&tag_lower))
+                        .any(|t| t.eq_ignore_ascii_case(&tag_lower))
             })
             .map(|s| s.id)
             .collect();

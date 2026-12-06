@@ -16,6 +16,9 @@ pub struct AppConfig {
     pub inline_diff: bool,
     pub normalize_diff: bool,
     pub max_scrollback: usize,
+    /// True if an existing config.toml failed to parse; suppresses overwriting user settings.
+    #[serde(skip)]
+    pub load_failed: bool,
 }
 
 impl Default for AppConfig {
@@ -29,6 +32,7 @@ impl Default for AppConfig {
             inline_diff: true,
             normalize_diff: true,
             max_scrollback: 5_000,
+            load_failed: false,
         }
     }
 }
@@ -43,16 +47,41 @@ impl AppConfig {
 
     pub fn load_default() -> Self {
         let path = Self::default_path();
-        Self::load_from(&path).unwrap_or_default()
+        match Self::load_from(&path) {
+            Ok(mut cfg) => {
+                if !cfg.font_size.is_finite() {
+                    cfg.font_size = Self::default().font_size;
+                }
+                cfg
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to parse {}: {e}; using defaults without overwriting file",
+                    path.display()
+                );
+                Self {
+                    load_failed: true,
+                    ..Self::default()
+                }
+            }
+        }
     }
 
     pub fn load_from(path: &Path) -> std::io::Result<Self> {
         let content = fs::read_to_string(path)?;
-        toml::from_str(&content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+        let mut cfg: Self = toml::from_str(&content)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        if !cfg.font_size.is_finite() {
+            cfg.font_size = Self::default().font_size;
+        }
+        Ok(cfg)
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if self.load_failed {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }

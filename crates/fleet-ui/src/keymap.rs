@@ -33,10 +33,19 @@ pub fn encode_key_for_session(
             Key::Character(c) => c.chars().next(),
             _ => None,
         };
+        let shifted_cp = match key {
+            Key::Character(c) => c.chars().next(),
+            _ => None,
+        };
+        let mut consumed_mods: gsys::GhosttyMods = 0;
+        if clean_utf8.is_some() && mods.shift_key() && unshifted_cp != shifted_cp {
+            consumed_mods |= gsys::GHOSTTY_MODS_SHIFT;
+        }
         if let Some(session) = fleet.session(id)
             && let Ok(encoded) = session.inner.lock().unwrap().terminal.encode_key(
                 gkey,
                 gmods,
+                consumed_mods,
                 clean_utf8,
                 unshifted_cp,
                 repeat,

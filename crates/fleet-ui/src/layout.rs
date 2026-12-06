@@ -150,10 +150,16 @@ pub fn compute_layout(
             let n = visible.len();
             let max_c = max_cols.max(1);
             let max_r = max_rows.max(1);
-            let min_cols = n.div_ceil(max_r).max(1);
-            let cols = (n as f32).sqrt().ceil() as usize;
-            let cols = cols.clamp(min_cols, max_c);
-            let rows = n.div_ceil(cols).max(1);
+            // When paginated, keep the grid cell geometry fixed to the full page size so flipping
+            // to a partial last page doesn't resize every remote terminal in the fleet.
+            let (cols, rows) = if total_pages > 1 {
+                (max_c, max_r)
+            } else {
+                let min_cols = n.div_ceil(max_r).max(1);
+                let cols = ((n as f32).sqrt().ceil() as usize).clamp(min_cols, max_c);
+                let rows = n.div_ceil(cols).max(1);
+                (cols, rows)
+            };
 
             let cell_w =
                 ((body.w - PANE_GAP * (cols.saturating_sub(1) as f32)) / cols as f32).max(40.0);

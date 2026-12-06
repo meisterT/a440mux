@@ -23,6 +23,7 @@ pub struct ShellIntegrationState {
 enum ParserState {
     Ground,
     Esc,
+    EscIntermediate,
     Csi,
     OscPayload,
     OscEsc,
@@ -96,17 +97,28 @@ impl Osc133Tracker {
                         self.csi_buf.clear();
                         self.state = ParserState::Csi;
                     }
+                    // Charset designation / intermediate bytes (e.g. `ESC ( B` in sgr0)
+                    0x20..=0x2f => self.state = ParserState::EscIntermediate,
+                    0x1b => self.state = ParserState::Esc,
+                    _ => self.state = ParserState::Ground,
+                },
+                ParserState::EscIntermediate => match b {
+                    0x20..=0x2f => {}
                     0x1b => self.state = ParserState::Esc,
                     _ => self.state = ParserState::Ground,
                 },
                 ParserState::Csi => {
                     if (0x40..=0x7e).contains(&b) {
-                        // Erase-in-line / erase-in-display clears the tracked line fragment
-                        if matches!(b, b'J' | b'K')
-                            && (self.csi_buf.is_empty()
-                                || self.csi_buf == b"2"
-                                || self.csi_buf == b"1")
-                        {
+                        // Only clear tracked line on whole-line / backward erase (CSI 2 K, CSI 1 K,
+                        // CSI 2 J, CSI 3 J) — plain CSI K (0K) erases to the right of the cursor.
+                        let clears_line = match b {
+                            b'K' => self.csi_buf == b"2" || self.csi_buf == b"1",
+                            b'J' => {
+                                self.csi_buf == b"2" || self.csi_buf == b"1" || self.csi_buf == b"3"
+                            }
+                            _ => false,
+                        };
+                        if clears_line {
                             self.line_buf.clear();
                         }
                         self.state = ParserState::Ground;
@@ -178,11 +190,9 @@ impl Osc133Tracker {
             "D" => {
                 self.integration.phase = CommandPhase::Prompt;
                 self.integration.waiting_for_password = false;
-                if let Some(code_str) = parts.next()
-                    && let Ok(code) = code_str.trim().parse::<i32>()
-                {
-                    self.integration.last_exit_code = Some(code);
-                }
+                self.integration.last_exit_code = parts
+                    .next()
+                    .and_then(|code_str| code_str.trim().parse::<i32>().ok());
             }
             _ => {}
         }
@@ -208,5 +218,19 @@ mod tests {
         // '❯' (E2 9D AF) contains 0x9D, '✓' (E2 9C 93) contains 0x9C
         tracker.feed("✓ ~/work ❯ sudo ls\r\n[sudo] password for alice: ".as_bytes());
         assert!(tracker.integration.waiting_for_password);
+    }
+
+    #[test]
+    fn sgr0_charset_csi_k_and_bare_osc133_d_behave_correctly() {
+        let mut tracker = Osc133Tracker::new();
+        // `ESC ( B` (sgr0) and plain `CSI K` (erase to EOL) must not break Password: detection
+        tracker.feed(b"\x1b[1mPassword:\x1b(B\x1b[m\x1b[K ");
+        assert!(tracker.integration.waiting_for_password);
+
+        // Set non-zero exit code then send bare 133;D — must clear stale exit code
+        tracker.feed(b"\x1b]133;D;1\x07");
+        assert_eq!(tracker.integration.last_exit_code, Some(1));
+        tracker.feed(b"\x1b]133;D\x07");
+        assert_eq!(tracker.integration.last_exit_code, None);
     }
 }

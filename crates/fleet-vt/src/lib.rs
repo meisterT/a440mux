@@ -821,6 +821,7 @@ impl Terminal {
         &mut self,
         key: sys::GhosttyKey,
         mods: sys::GhosttyMods,
+        consumed_mods: sys::GhosttyMods,
         utf8: Option<&str>,
         unshifted_cp: Option<char>,
         repeat: bool,
@@ -837,6 +838,7 @@ impl Terminal {
             );
             sys::ghostty_key_event_set_key(self.key_event, key);
             sys::ghostty_key_event_set_mods(self.key_event, mods);
+            sys::ghostty_key_event_set_consumed_mods(self.key_event, consumed_mods);
             if let Some(s) = utf8 {
                 sys::ghostty_key_event_set_utf8(
                     self.key_event,

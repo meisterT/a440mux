@@ -317,6 +317,9 @@ impl FleetApp {
 
     fn set_font_size(&mut self, next: f32) {
         let clamped = next.clamp(8.0, 28.0);
+        if (clamped - self.atlas.font_size).abs() < 0.01 {
+            return;
+        }
         self.atlas = GlyphAtlas::new(clamped, self.scale_factor, self.app_cfg.font_family.clone());
         self.last_pane_dims.clear();
         self.app_cfg.font_size = clamped;

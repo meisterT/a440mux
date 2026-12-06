@@ -1,0 +1,120 @@
+.TH A440MUX 1 "2026-12-06" "a440mux 0.1.0" "User Commands"
+.SH NAME
+a440mux \- ClusterSSH replacement written in Rust
+.SH SYNOPSIS
+.B a440mux
+[\fIOPTIONS\fR] [\fIHOSTS\fR...]
+.SH DESCRIPTION
+.B a440mux
+connects to a group of hosts over SSH directly in-process using
+.BR russh ,
+renders terminals with
+.B libghostty-vt
+and
+.BR wgpu ,
+broadcasts keystrokes across targeted panes, and highlights where output diverges
+so outlier or failing machines stand out immediately.
+.PP
+Host arguments may be
+.I ~/.ssh/config
+aliases (including
+.B ProxyJump
+and
+.BR Include )
+or direct
+.I [user@]host[:port]
+targets.
+.SH OPTIONS
+.TP
+.BI \-\-local " N"
+Launch \fIN\fR local PTY shells instead of SSH connections.
+.TP
+.BI \-\-ansible " PATH"
+Load hosts from an Ansible INI inventory file.
+.TP
+.BI \-\-group " GROUP"
+Filter the Ansible inventory to a specific group (for example, \fBweb\fR or \fBprod\fR).
+.TP
+.BI \-\-max\-cols " N"
+Maximum columns in Grid view (runtime override; not saved to config).
+.TP
+.BI \-\-max\-rows " N"
+Maximum rows per page in Grid view (runtime override; not saved to config).
+.TP
+.BI \-\-theme " THEME"
+Color theme: \fBtokyo-day\fR or \fBtokyo-dark\fR (runtime override; not saved to config).
+.TP
+.B \-\-tofu
+Automatically trust unknown SSH host keys on first use and save them to
+.IR ~/.ssh/known_hosts .
+.TP
+.BR \-h ", " \-\-help
+Print help information.
+.TP
+.BR \-V ", " \-\-version
+Print version information.
+.SH SHORTCUTS
+Shortcuts use \fBCtrl+Shift\fR, \fBCtrl+Alt\fR, or \fBAlt\fR so normal
+\fBCtrl+<key>\fR chords pass through to remote shells, \fBvim\fR, and \fBtmux\fR.
+Press \fBF1\fR or \fBCtrl+Shift+?\fR in the app for the in-app reference.
+.TP
+.B Ctrl+Shift+K
+Open the launcher (jump to host, \fB@tag\fR, glob, or \fBconnect <host>\fR).
+.TP
+.B Ctrl+Shift+B
+Cycle broadcast scope (\fBAll\fR / \fBSingle\fR / \fBSubset\fR).
+.TP
+.B Ctrl+Click
+Toggle a pane in \fBSubset\fR broadcast scope.
+.TP
+.BR Alt+1 " / " Alt+2
+Switch between Grid and Focus + Filmstrip layouts.
+.TP
+.B Alt+Arrows
+Move focus between panes.
+.TP
+.B Ctrl+Shift+Enter
+Zoom focused pane (or double-click its header).
+.TP
+.BR Ctrl+Shift+D " / " N
+Toggle inline diff / diff normalization.
+.TP
+.BR Ctrl+Alt+F " / " O " / " D
+Target failed / outlier / disconnected hosts.
+.TP
+.B Ctrl+Shift+F
+Search scrollback across all hosts (\fBEnter\fR / \fBShift+Enter\fR to jump).
+.TP
+.B Ctrl+Shift+R
+Reconnect disconnected targeted hosts.
+.TP
+.B Ctrl+Shift+W
+Close focused pane.
+.TP
+.B Ctrl+Shift+T
+Toggle light / dark theme.
+.TP
+.BR Ctrl+= " / " \- " / " 0
+Increase, decrease, or reset font size.
+.TP
+.BR Ctrl+Shift+C " / " V
+Copy selection (or screen) / paste to targeted hosts.
+.SH FILES
+.TP
+.I ~/.config/a440mux/config.toml
+Persisted theme, font size, and font family settings.
+.TP
+.I ~/.ssh/config
+SSH host aliases, usernames, ports, identity files, and \fBProxyJump\fR rules.
+.TP
+.I ~/.ssh/known_hosts
+Verified SSH host keys.
+.SH EXAMPLES
+.nf
+a440mux --local 4
+a440mux web-01 web-02 admin@db-01:2222
+a440mux --ansible ./inventory.ini --group web --theme tokyo-dark
+.fi
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh_config (5)

@@ -1,6 +1,10 @@
+<img src="assets/a440mux.svg" alt="a440mux logo" width="88" align="left" />
+
 # a440mux
 
 A ClusterSSH replacement written in Rust, built on `libghostty-vt`, `russh`, and `wgpu`.
+
+<br clear="left" />
 
 It connects to a group of hosts over SSH directly in-process (no local `ssh` child processes or PTYs per host), broadcasts keystrokes across them, and highlights where output diverges so you can spot broken or outlier machines immediately.
 

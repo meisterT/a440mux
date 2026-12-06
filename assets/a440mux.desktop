@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=a440mux
+GenericName=SSH Fleet Terminal
+Comment=ClusterSSH replacement for managing SSH fleets
+Exec=a440mux
+Icon=a440mux
+Terminal=false
+Categories=System;TerminalEmulator;Network;
+Keywords=ssh;clusterssh;terminal;fleet;mux;
+StartupWMClass=a440mux

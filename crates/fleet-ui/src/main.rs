@@ -153,3 +153,24 @@ fn main() -> anyhow::Result<()> {
 
     FleetApp::run(rt, fleet, persisted_cfg, overrides, host_key_rx)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    #[test]
+    fn manpage_documents_all_cli_flags() {
+        let manpage = include_str!("../../../assets/a440mux.1");
+        let cmd = Cli::command();
+        for arg in cmd.get_arguments() {
+            if let Some(long) = arg.get_long() {
+                let escaped = format!(r"\-\-{}", long.replace('-', r"\-"));
+                assert!(
+                    manpage.contains(&escaped),
+                    "CLI flag --{long} is missing from assets/a440mux.1"
+                );
+            }
+        }
+    }
+}

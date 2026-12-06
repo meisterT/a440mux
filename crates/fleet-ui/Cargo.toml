@@ -47,4 +47,7 @@ priority = "optional"
 assets = [
     ["target/release/a440mux", "usr/bin/a440mux", "755"],
     ["../../README.md", "usr/share/doc/a440mux/README.md", "644"],
+    ["../../assets/a440mux.1", "usr/share/man/man1/a440mux.1", "644"],
+    ["../../assets/a440mux.desktop", "usr/share/applications/a440mux.desktop", "644"],
+    ["../../assets/a440mux.svg", "usr/share/icons/hicolor/scalable/apps/a440mux.svg", "644"],
 ]

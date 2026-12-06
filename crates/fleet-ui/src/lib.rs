@@ -495,8 +495,7 @@ impl FleetApp {
         if self.pending_challenges.is_empty() {
             return;
         }
-        let is_trust = !matches!(decision, Some(HostKeyDecision::Reject));
-        if is_trust && self.host_key_grace_active() {
+        if self.host_key_grace_active() {
             return;
         }
         match decision {

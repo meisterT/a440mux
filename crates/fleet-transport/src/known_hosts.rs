@@ -74,6 +74,14 @@ impl KnownHosts {
 
     pub fn trust_and_save(&self, host: &str, port: u16, key: &PublicKey) -> std::io::Result<()> {
         let _guard = KNOWN_HOSTS_WRITE_LOCK.lock().unwrap();
+        if self.path.exists()
+            && matches!(
+                check_known_hosts_path(host, port, key, &self.path),
+                Ok(true)
+            )
+        {
+            return Ok(());
+        }
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }

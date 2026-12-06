@@ -123,7 +123,9 @@ pub fn parse_jump_spec(raw: &str, ssh_config: &SshConfig) -> ConnectionSpec {
         } else {
             (host_port, None)
         }
-    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+    } else if let Some((h, p)) = host_port.rsplit_once(':')
+        && !h.contains(':')
+    {
         if let Ok(port) = p.parse::<u16>() {
             (h, Some(port))
         } else {

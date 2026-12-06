@@ -106,20 +106,26 @@ impl AnsibleInventory {
 
         let all_vars = group_vars.get("all").cloned().unwrap_or_default();
 
-        // Merge hosts by alias (preserving first-seen order)
+        // Merge hosts by alias (preserving first-seen order).
+        // Keep group vars and host-level vars separate so host vars always win across multi-group hosts.
+        type MergedHost = (
+            BTreeSet<String>,
+            BTreeMap<String, String>,
+            BTreeMap<String, String>,
+        );
         let mut merged_order: Vec<String> = Vec::new();
-        let mut merged_hosts: BTreeMap<String, (BTreeSet<String>, BTreeMap<String, String>)> =
-            BTreeMap::new();
+        let mut merged_hosts: BTreeMap<String, MergedHost> = BTreeMap::new();
 
         for grp in &group_order {
             let Some(raws) = group_hosts.get(grp) else {
                 continue;
             };
-            let mut effective_groups = BTreeSet::new();
-            effective_groups.insert(grp.clone());
-            if let Some(anc) = group_ancestors.get(grp) {
-                effective_groups.extend(anc.iter().cloned());
-            }
+            // Ancestors first, then direct group so child group vars override parent group vars.
+            let mut ordered_groups: Vec<String> = group_ancestors
+                .get(grp)
+                .map(|anc| anc.iter().cloned().collect())
+                .unwrap_or_default();
+            ordered_groups.push(grp.clone());
 
             for raw in raws {
                 if !merged_hosts.contains_key(&raw.alias) {
@@ -127,10 +133,9 @@ impl AnsibleInventory {
                 }
                 let entry = merged_hosts
                     .entry(raw.alias.clone())
-                    .or_insert_with(|| (BTreeSet::new(), all_vars.clone()));
+                    .or_insert_with(|| (BTreeSet::new(), all_vars.clone(), BTreeMap::new()));
 
-                // Apply group vars (ancestors first, then direct group, then host vars)
-                for g in &effective_groups {
+                for g in &ordered_groups {
                     if let Some(gvars) = group_vars.get(g) {
                         for (k, v) in gvars {
                             entry.1.insert(k.clone(), v.clone());
@@ -141,16 +146,17 @@ impl AnsibleInventory {
                     }
                 }
                 for (k, v) in &raw.vars {
-                    entry.1.insert(k.clone(), v.clone());
+                    entry.2.insert(k.clone(), v.clone());
                 }
             }
         }
 
         let mut out = Vec::new();
         for alias in merged_order {
-            let Some((groups, vars)) = merged_hosts.remove(&alias) else {
+            let Some((groups, mut vars, host_vars)) = merged_hosts.remove(&alias) else {
                 continue;
             };
+            vars.extend(host_vars);
             if let Some(filter) = group_filter
                 && !groups.contains(filter)
             {
@@ -242,7 +248,14 @@ fn unquote(s: &str) -> String {
 }
 
 fn split_host_port(host: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = host.strip_prefix('[')
+        && let Some((bracketed, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (bracketed, port);
+    }
     if let Some((h, p)) = host.rsplit_once(':')
+        && !h.contains(':')
         && let Ok(port) = p.parse::<u16>()
     {
         return (h, Some(port));
@@ -335,5 +348,40 @@ ansible_ssh_private_key_file=~/.ssh/id_prod
         assert_eq!(db_only.len(), 1);
         assert_eq!(db_only[0].alias, "db-01");
         assert_eq!(db_only[0].user, "ops");
+    }
+
+    #[test]
+    fn ansible_precedence_and_ipv6_literals() {
+        let ini = r#"
+[app]
+app-01 ansible_user=host_user
+2001:db8::1
+[2001:db8::2]:2222
+
+[app:vars]
+ansible_user=child_user
+
+[prod:children]
+app
+
+[prod:vars]
+ansible_user=parent_user
+
+[extra]
+app-01
+
+[extra:vars]
+ansible_user=other_group_user
+"#;
+        let hosts = AnsibleInventory::parse_str(ini, None).unwrap();
+        assert_eq!(hosts[0].alias, "app-01");
+        assert_eq!(hosts[0].user, "host_user");
+
+        assert_eq!(hosts[1].hostname, "2001:db8::1");
+        assert_eq!(hosts[1].port, 22);
+        assert_eq!(hosts[1].user, "child_user");
+
+        assert_eq!(hosts[2].hostname, "2001:db8::2");
+        assert_eq!(hosts[2].port, 2222);
     }
 }

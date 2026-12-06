@@ -85,6 +85,7 @@ impl SshConfig {
             let key_lower = key.to_ascii_lowercase();
 
             if key_lower == "include" {
+                let prev_patterns = current.as_ref().map(|b| b.patterns.clone());
                 if let Some(base) = include_base {
                     if let Some(block) = current.take() {
                         blocks.push(block);
@@ -104,6 +105,12 @@ impl SshConfig {
                             let _ = Self::load_into(&inc_path, depth + 1, blocks);
                         }
                     }
+                    if let Some(patterns) = prev_patterns {
+                        current = Some(HostBlock {
+                            patterns,
+                            ..Default::default()
+                        });
+                    }
                 }
                 continue;
             }
@@ -113,6 +120,22 @@ impl SshConfig {
                     blocks.push(block);
                 }
                 let patterns = val.split_whitespace().map(|s| s.to_string()).collect();
+                current = Some(HostBlock {
+                    patterns,
+                    ..Default::default()
+                });
+                continue;
+            }
+
+            if key_lower == "match" {
+                if let Some(block) = current.take() {
+                    blocks.push(block);
+                }
+                let patterns = if val.trim().eq_ignore_ascii_case("all") {
+                    vec!["*".to_string()]
+                } else {
+                    Vec::new()
+                };
                 current = Some(HostBlock {
                     patterns,
                     ..Default::default()
@@ -428,5 +451,34 @@ mod tests {
             cfg.list_concrete_hosts(),
             vec!["web-01", "bastion.internal"]
         );
+    }
+
+    #[test]
+    fn match_block_does_not_leak_and_bare_ipv6_parses() {
+        let cfg = SshConfig::parse(
+            r#"
+            Host app-01
+                HostName 10.0.0.1
+
+            Match exec "test -f /nonexistent"
+                User leaked_user
+                ProxyJump leaked_jump
+
+            Host *
+                User default_user
+            "#,
+        );
+        let app = cfg.resolve("app-01");
+        assert_eq!(app.user, "default_user");
+        assert!(app.proxy_jump.is_empty());
+
+        let bare_v6 = crate::ssh::parse_jump_spec("admin@2001:db8::1", &cfg);
+        assert_eq!(bare_v6.user, "admin");
+        assert_eq!(bare_v6.hostname, "2001:db8::1");
+        assert_eq!(bare_v6.port, 22);
+
+        let bracket_v6 = crate::ssh::parse_jump_spec("admin@[2001:db8::1]:2222", &cfg);
+        assert_eq!(bracket_v6.hostname, "2001:db8::1");
+        assert_eq!(bracket_v6.port, 2222);
     }
 }

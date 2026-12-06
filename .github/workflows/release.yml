@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/libghostty-vt
-          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-baseline-${{ env.GHOSTTY_COMMIT }}-${{ env.ZIG_VERSION }}
+          key: libghostty-vt-${{ matrix.os }}-${{ runner.arch }}-baseline-${{ env.GHOSTTY_COMMIT }}-${{ env.ZIG_VERSION }}
 
       - name: Setup Zig
         if: steps.ghostty-cache.outputs.cache-hit != 'true'
@@ -71,6 +71,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ matrix.os }}
 
       - name: Test workspace (static libghostty-vt)
         env:

@@ -69,7 +69,10 @@ impl FleetApp {
             self.grid_page = layout.current_page;
         }
 
-        // Sync terminal dimensions synchronously
+        // Sync terminal dimensions synchronously.
+        // When not zoomed, also keep off-screen sessions (Focus filmstrip / paginated Grid)
+        // at the same dimensions as the active pane so viewport diffs compare matching geometries
+        // and switching hosts doesn't trigger a reflow jump.
         for pane in &layout.panes {
             let cols = (pane.content.w / cw).floor().max(8.0) as u16;
             let rows = (pane.content.h / ch).floor().max(2.0) as u16;
@@ -83,6 +86,25 @@ impl FleetApp {
                 };
                 self.fleet
                     .resize_session(pane.session_id, sz, cw as u32, ch as u32);
+            }
+        }
+        if self.fleet.zoomed.is_none()
+            && let Some(primary) = layout.panes.first()
+        {
+            let cols = (primary.content.w / cw).floor().max(8.0) as u16;
+            let rows = (primary.content.h / ch).floor().max(2.0) as u16;
+            let sz = PtySize {
+                cols,
+                rows,
+                pixel_width: primary.content.w as u16,
+                pixel_height: primary.content.h as u16,
+            };
+            let all_ids: Vec<SessionId> = self.fleet.sessions.iter().map(|s| s.id).collect();
+            for sid in all_ids {
+                if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
+                    self.last_pane_dims.insert(sid, (cols, rows));
+                    self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
+                }
             }
         }
 

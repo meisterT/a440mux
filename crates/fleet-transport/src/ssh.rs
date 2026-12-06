@@ -111,8 +111,8 @@ fn format_socket_target(host: &str, port: u16) -> String {
 /// and resolve it against `ssh_config`. Used for CLI hosts, Launcher `connect`, and `ProxyJump`.
 pub fn parse_jump_spec(raw: &str, ssh_config: &SshConfig) -> ConnectionSpec {
     let trimmed = raw.trim();
-    let (user_override, host_port) = match trimmed.split_once('@') {
-        Some((u, rest)) if !u.is_empty() => (Some(u.to_string()), rest),
+    let (user_override, host_port) = match trimmed.rsplit_once('@') {
+        Some((u, rest)) if !u.is_empty() && !rest.is_empty() => (Some(u.to_string()), rest),
         _ => (None, trimmed),
     };
 
@@ -334,11 +334,20 @@ impl Transport for SshTransport {
     ) -> Result<TransportSession, TransportError> {
         let mut jump_sessions: Vec<client::Handle<ClientHandler>> = Vec::new();
 
+        const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
         let session = if spec.proxy_jump.is_empty() {
             let config = Self::make_client_config(spec);
             let handler = self.make_handler(spec);
             let addr = format_socket_target(&spec.hostname, spec.port);
-            let mut s = client::connect(config, addr, handler)
+            let tcp =
+                tokio::time::timeout(TCP_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr))
+                    .await
+                    .map_err(|_| {
+                        TransportError::ConnectFailed(format!("connection to {addr} timed out"))
+                    })?
+                    .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
+            let mut s = client::connect_stream(config, tcp, handler)
                 .await
                 .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
             authenticate_session(&mut s, spec, &self.auth).await?;
@@ -350,7 +359,24 @@ impl Transport for SshTransport {
                 let hop_handler = self.make_handler(hop);
                 let mut hop_session = if idx == 0 {
                     let addr = format_socket_target(&hop.hostname, hop.port);
-                    client::connect(hop_cfg, addr, hop_handler)
+                    let tcp = tokio::time::timeout(
+                        TCP_CONNECT_TIMEOUT,
+                        tokio::net::TcpStream::connect(&addr),
+                    )
+                    .await
+                    .map_err(|_| {
+                        TransportError::ConnectFailed(format!(
+                            "ProxyJump hop '{}' ({addr}) timed out",
+                            hop.alias
+                        ))
+                    })?
+                    .map_err(|e| {
+                        TransportError::ConnectFailed(format!(
+                            "ProxyJump hop '{}' ({addr}) failed: {e}",
+                            hop.alias
+                        ))
+                    })?;
+                    client::connect_stream(hop_cfg, tcp, hop_handler)
                         .await
                         .map_err(|e| {
                             TransportError::ConnectFailed(format!(
@@ -472,7 +498,8 @@ impl Transport for SshTransport {
                             Some(ChannelMsg::ExitStatus { exit_status }) => {
                                 let _ = evt_tx.send(TransportEvent::ExitStatus(exit_status));
                             }
-                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                            Some(ChannelMsg::Eof) => {}
+                            Some(ChannelMsg::Close) | None => {
                                 let _ = evt_tx.send(TransportEvent::Disconnected(None));
                                 break;
                             }

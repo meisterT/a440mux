@@ -44,12 +44,17 @@ impl SshConfig {
 
     pub fn load_from_path(path: &Path) -> std::io::Result<Self> {
         let mut blocks = Vec::new();
-        Self::load_into(path, 0, &[], &mut blocks)?;
+        let root_dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::load_into(path, &root_dir, 0, &[], &mut blocks)?;
         Ok(Self { blocks })
     }
 
     fn load_into(
         path: &Path,
+        root_dir: &Path,
         depth: usize,
         enclosing_guards: &[Vec<String>],
         blocks: &mut Vec<HostBlock>,
@@ -58,11 +63,7 @@ impl SshConfig {
             return Ok(());
         }
         let content = std::fs::read_to_string(path)?;
-        let base_dir = path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self::parse_into(&content, Some(&base_dir), depth, enclosing_guards, blocks);
+        Self::parse_into(&content, Some(root_dir), depth, enclosing_guards, blocks);
         Ok(())
     }
 
@@ -114,7 +115,8 @@ impl SshConfig {
                             }
                         };
                         for inc_path in expand_include_glob(&expanded) {
-                            let _ = Self::load_into(&inc_path, depth + 1, &nested_guards, blocks);
+                            let _ =
+                                Self::load_into(&inc_path, base, depth + 1, &nested_guards, blocks);
                         }
                     }
                     if let Some(patterns) = prev_patterns {
@@ -381,13 +383,15 @@ fn expand_include_glob(pattern_path: &Path) -> Vec<PathBuf> {
 }
 
 fn patterns_match(patterns: &[String], host: &str) -> bool {
+    let host_lower = host.to_ascii_lowercase();
     let mut matched_positive = false;
     for pat in patterns {
-        if let Some(neg) = pat.strip_prefix('!') {
-            if wildcard_match(neg, host) {
+        let pat_lower = pat.to_ascii_lowercase();
+        if let Some(neg) = pat_lower.strip_prefix('!') {
+            if wildcard_match(neg, &host_lower) {
                 return false;
             }
-        } else if wildcard_match(pat, host) {
+        } else if wildcard_match(&pat_lower, &host_lower) {
             matched_positive = true;
         }
     }

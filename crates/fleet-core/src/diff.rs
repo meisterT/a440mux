@@ -265,7 +265,7 @@ pub fn compute_viewport_diff(
                 any_tie_fallback = true;
                 let (n, r) = focused_pair
                     .map(|(n, r)| (n.to_string(), r.to_string()))
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| (top.0.to_string(), top.2.to_string()));
                 (n, r, false)
             };
             baselines.push(Some(entry));
@@ -389,5 +389,31 @@ mod tests {
         let shared_diff = compute_viewport_diff(&shared, Some(SessionId(0)), true);
         assert!(!shared_diff.any_diff_rows);
         assert!(shared_diff.outlier_ids.is_empty());
+
+        // Tied row with excluded/None focused pane must fall back to ranked[0], not ""
+        let tied = vec![
+            PaneLines {
+                session_id: SessionId(0),
+                alias: "web-01",
+                hostname: "10.0.0.1",
+                lines: vec!["alpha".into()],
+            },
+            PaneLines {
+                session_id: SessionId(1),
+                alias: "web-02",
+                hostname: "10.0.0.2",
+                lines: vec!["beta".into()],
+            },
+        ];
+        let tied_diff = compute_viewport_diff(&tied, None, true);
+        assert!(tied_diff.any_tie_fallback);
+        let diff_counts: Vec<usize> = tied_diff
+            .per_pane
+            .iter()
+            .map(|p| p.diff_row_count)
+            .collect();
+        // Exactly one pane matches the fallback baseline (0 diffs), the other has 1 diff
+        assert_eq!(diff_counts.iter().filter(|&&c| c == 0).count(), 1);
+        assert_eq!(diff_counts.iter().filter(|&&c| c == 1).count(), 1);
     }
 }

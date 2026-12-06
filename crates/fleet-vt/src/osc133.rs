@@ -70,10 +70,6 @@ impl Osc133Tracker {
             match self.state {
                 ParserState::Ground => match b {
                     0x1b => self.state = ParserState::Esc,
-                    0x9d => {
-                        self.buf.clear();
-                        self.state = ParserState::OscPayload;
-                    }
                     b'\r' | b'\n' => {
                         self.line_buf.clear();
                     }
@@ -120,7 +116,7 @@ impl Osc133Tracker {
                     }
                 }
                 ParserState::OscPayload => {
-                    if b == 0x07 || b == 0x9c {
+                    if b == 0x07 {
                         self.handle_osc();
                         self.state = ParserState::Ground;
                     } else if b == 0x1b {
@@ -198,5 +194,18 @@ impl Osc133Tracker {
             || lower.contains("[sudo] password for")
             || lower.ends_with("passphrase:")
             || (lower.contains("enter passphrase for") && lower.ends_with(':'));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_continuation_bytes_do_not_corrupt_osc_state() {
+        let mut tracker = Osc133Tracker::new();
+        // '❯' (E2 9D AF) contains 0x9D, '✓' (E2 9C 93) contains 0x9C
+        tracker.feed("✓ ~/work ❯ sudo ls\r\n[sudo] password for alice: ".as_bytes());
+        assert!(tracker.integration.waiting_for_password);
     }
 }

@@ -95,6 +95,8 @@ pub struct SessionInner {
     pub last_exit_code: Option<i32>,
     pub waiting_for_password: bool,
     pub handle: Option<Arc<dyn TransportHandle>>,
+    pub generation: u64,
+    pub closed: bool,
 }
 
 pub struct FleetSession {
@@ -113,10 +115,12 @@ impl FleetSession {
         match &guard.state {
             ConnectionState::Disconnected(r) => ConnectionState::Disconnected(r.clone()),
             ConnectionState::Connecting => ConnectionState::Connecting,
-            _ => {
+            other => {
                 if guard.waiting_for_password {
                     ConnectionState::WaitingForInput
-                } else if guard.last_output_at.elapsed() < Duration::from_millis(350) {
+                } else if matches!(other, ConnectionState::Streaming)
+                    || guard.last_output_at.elapsed() < Duration::from_millis(350)
+                {
                     ConnectionState::Streaming
                 } else {
                     ConnectionState::Idle
@@ -231,10 +235,14 @@ impl FleetManager {
                 terminal: term,
                 pty_size: initial_size,
                 state: ConnectionState::Connecting,
-                last_output_at: Instant::now() - Duration::from_secs(10),
+                last_output_at: Instant::now()
+                    .checked_sub(Duration::from_secs(10))
+                    .unwrap_or_else(Instant::now),
                 last_exit_code: None,
                 waiting_for_password: false,
                 handle: None,
+                generation: 0,
+                closed: false,
             }));
             sessions.push(FleetSession {
                 id: SessionId(idx),
@@ -285,10 +293,14 @@ impl FleetManager {
             terminal: term,
             pty_size: self.initial_size,
             state: ConnectionState::Connecting,
-            last_output_at: Instant::now() - Duration::from_secs(10),
+            last_output_at: Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .unwrap_or_else(Instant::now),
             last_exit_code: None,
             waiting_for_password: false,
             handle: None,
+            generation: 0,
+            closed: false,
         }));
         let spec = host.to_connection_spec();
         self.sessions.push(FleetSession {
@@ -304,7 +316,7 @@ impl FleetManager {
         let wake = self.wake_cb.clone();
         rt.spawn(async move {
             let res = connect_with_throttling(transport, sem, &spec, size).await;
-            Self::attach_session_inner(inner, res, size, wake);
+            Self::attach_session_inner(inner, 0, res, size, wake);
         });
         Ok(id)
     }
@@ -315,7 +327,13 @@ impl FleetManager {
             return false;
         };
         let removed = self.sessions.remove(pos);
-        if let Some(handle) = removed.transport_handle() {
+        let handle = {
+            let mut guard = removed.inner.lock().unwrap();
+            guard.closed = true;
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.handle.take()
+        };
+        if let Some(handle) = handle {
             let _ = handle.close();
         }
         if self.zoomed == Some(id) {
@@ -344,11 +362,14 @@ impl FleetManager {
             let transport = Arc::clone(&self.transport);
             let sem = Arc::clone(&self.connect_semaphore);
             let inner = Arc::clone(&session.inner);
-            let size = session.inner.lock().unwrap().pty_size;
+            let (size, expected_gen) = {
+                let guard = session.inner.lock().unwrap();
+                (guard.pty_size, guard.generation)
+            };
             let wake = self.wake_cb.clone();
             rt.spawn(async move {
                 let res = connect_with_throttling(transport, sem, &spec, size).await;
-                Self::attach_session_inner(inner, res, size, wake);
+                Self::attach_session_inner(inner, expected_gen, res, size, wake);
             });
         }
     }
@@ -359,13 +380,14 @@ impl FleetManager {
         let Some(session) = self.session(id) else {
             return;
         };
-        let (old_handle, size) = {
+        let (old_handle, size, expected_gen) = {
             let mut guard = session.inner.lock().unwrap();
+            guard.generation = guard.generation.wrapping_add(1);
             guard.state = ConnectionState::Connecting;
             guard.waiting_for_password = false;
             guard.last_exit_code = None;
             guard.terminal.reset_transient_integration();
-            (guard.handle.take(), guard.pty_size)
+            (guard.handle.take(), guard.pty_size, guard.generation)
         };
         if let Some(old) = old_handle {
             let _ = old.close();
@@ -377,7 +399,7 @@ impl FleetManager {
         let wake = self.wake_cb.clone();
         rt.spawn(async move {
             let res = connect_with_throttling(transport, sem, &spec, size).await;
-            Self::attach_session_inner(inner, res, size, wake);
+            Self::attach_session_inner(inner, expected_gen, res, size, wake);
         });
     }
 
@@ -389,11 +411,14 @@ impl FleetManager {
             let transport = Arc::clone(&self.transport);
             let sem = Arc::clone(&self.connect_semaphore);
             let inner = Arc::clone(&session.inner);
-            let size = session.inner.lock().unwrap().pty_size;
+            let (size, expected_gen) = {
+                let guard = session.inner.lock().unwrap();
+                (guard.pty_size, guard.generation)
+            };
             let wake = self.wake_cb.clone();
             handles.push(tokio::spawn(async move {
                 let res = connect_with_throttling(transport, sem, &spec, size).await;
-                Self::attach_session_inner(inner, res, size, wake);
+                Self::attach_session_inner(inner, expected_gen, res, size, wake);
             }));
         }
         for jh in handles {
@@ -406,37 +431,48 @@ impl FleetManager {
         let session = self.session(id).ok_or(FleetError::SessionNotFound(id))?;
         let spec = session.host.to_connection_spec();
         let inner = Arc::clone(&session.inner);
-        let (old_handle, size) = {
+        let (old_handle, size, expected_gen) = {
             let mut guard = inner.lock().unwrap();
+            guard.generation = guard.generation.wrapping_add(1);
             guard.state = ConnectionState::Connecting;
             guard.waiting_for_password = false;
             guard.last_exit_code = None;
             guard.terminal.reset_transient_integration();
-            (guard.handle.take(), guard.pty_size)
+            (guard.handle.take(), guard.pty_size, guard.generation)
         };
         if let Some(old) = old_handle {
             let _ = old.close();
         }
         let res = self.transport.connect(&spec, size).await;
-        Self::attach_session_inner(inner, res, size, self.wake_cb.clone());
+        Self::attach_session_inner(inner, expected_gen, res, size, self.wake_cb.clone());
         Ok(())
     }
 
     fn attach_session_inner(
         inner: Arc<Mutex<SessionInner>>,
+        expected_gen: u64,
         res: Result<fleet_transport::TransportSession, TransportError>,
         connected_size: PtySize,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
         match res {
             Ok(mut ts) => {
-                let resize_needed = {
+                let (stale, resize_needed) = {
                     let mut guard = inner.lock().unwrap();
-                    guard.handle = Some(Arc::clone(&ts.handle));
-                    guard.state = ConnectionState::Idle;
-                    (guard.pty_size != connected_size)
-                        .then_some((Arc::clone(&ts.handle), guard.pty_size))
+                    if guard.closed || guard.generation != expected_gen {
+                        (true, None)
+                    } else {
+                        guard.handle = Some(Arc::clone(&ts.handle));
+                        guard.state = ConnectionState::Idle;
+                        let resize = (guard.pty_size != connected_size)
+                            .then_some((Arc::clone(&ts.handle), guard.pty_size));
+                        (false, resize)
+                    }
                 };
+                if stale {
+                    let _ = ts.handle.close();
+                    return;
+                }
                 if let Some((h, latest_sz)) = resize_needed {
                     let _ = h.resize(latest_sz);
                 }
@@ -446,50 +482,61 @@ impl FleetManager {
                 tokio::spawn(async move {
                     while let Some(evt) = ts.events.recv().await {
                         let mut disconnected = false;
+                        let mut stale_gen = false;
                         let mut pty_replies: Vec<Vec<u8>> = Vec::new();
                         let mut reply_handle: Option<Arc<dyn TransportHandle>> = None;
                         {
                             let mut guard = inner.lock().unwrap();
-                            match evt {
-                                TransportEvent::Data(bytes) => {
-                                    guard.terminal.write_bytes(&bytes);
-                                    pty_replies = guard.terminal.take_pty_replies();
-                                    if !pty_replies.is_empty() {
-                                        reply_handle = guard.handle.clone();
-                                    }
-                                    guard.last_output_at = Instant::now();
-                                    let si = guard.terminal.shell_integration().clone();
-                                    guard.last_exit_code = si.last_exit_code;
-                                    guard.waiting_for_password = si.waiting_for_password;
-                                    guard.state = if si.waiting_for_password {
-                                        ConnectionState::WaitingForInput
-                                    } else if si.phase == CommandPhase::Executing {
-                                        ConnectionState::Streaming
-                                    } else {
-                                        ConnectionState::Idle
-                                    };
-                                }
-                                TransportEvent::ExitStatus(code) => {
-                                    guard.last_exit_code = Some(code as i32);
-                                }
-                                TransportEvent::Disconnected(reason) => {
-                                    let msg = match &reason {
-                                        Some(r) if !r.trim().is_empty() => {
-                                            format!(
-                                                "\r\n\x1b[31m[disconnected: {r} — press Ctrl+Shift+R to reconnect]\x1b[0m\r\n"
-                                            )
+                            if guard.closed || guard.generation != expected_gen {
+                                stale_gen = true;
+                            } else {
+                                match evt {
+                                    TransportEvent::Data(bytes) => {
+                                        guard.terminal.write_bytes(&bytes);
+                                        pty_replies = guard.terminal.take_pty_replies();
+                                        if !pty_replies.is_empty() {
+                                            reply_handle = guard.handle.clone();
                                         }
-                                        _ => "\r\n\x1b[31m[disconnected — press Ctrl+Shift+R to reconnect]\x1b[0m\r\n"
-                                            .to_string(),
-                                    };
-                                    guard.terminal.write_bytes(msg.as_bytes());
-                                    let _ = guard.terminal.take_pty_replies();
-                                    guard.waiting_for_password = false;
-                                    guard.state = ConnectionState::Disconnected(reason);
-                                    guard.handle = None;
-                                    disconnected = true;
+                                        guard.last_output_at = Instant::now();
+                                        let si = guard.terminal.shell_integration().clone();
+                                        if let Some(code) = si.last_exit_code {
+                                            guard.last_exit_code = Some(code);
+                                        }
+                                        guard.waiting_for_password = si.waiting_for_password;
+                                        guard.state = if si.waiting_for_password {
+                                            ConnectionState::WaitingForInput
+                                        } else if si.phase == CommandPhase::Executing {
+                                            ConnectionState::Streaming
+                                        } else {
+                                            ConnectionState::Idle
+                                        };
+                                    }
+                                    TransportEvent::ExitStatus(code) => {
+                                        guard.last_exit_code = Some(code as i32);
+                                    }
+                                    TransportEvent::Disconnected(reason) => {
+                                        let msg = match &reason {
+                                            Some(r) if !r.trim().is_empty() => {
+                                                format!(
+                                                    "\r\n\x1b[31m[disconnected: {r} — press Ctrl+Shift+R to reconnect]\x1b[0m\r\n"
+                                                )
+                                            }
+                                            _ => "\r\n\x1b[31m[disconnected — press Ctrl+Shift+R to reconnect]\x1b[0m\r\n"
+                                                .to_string(),
+                                        };
+                                        guard.terminal.write_bytes(msg.as_bytes());
+                                        let _ = guard.terminal.take_pty_replies();
+                                        guard.waiting_for_password = false;
+                                        guard.state = ConnectionState::Disconnected(reason);
+                                        guard.handle = None;
+                                        disconnected = true;
+                                    }
                                 }
                             }
+                        }
+                        if stale_gen {
+                            let _ = ts.handle.close();
+                            break;
                         }
                         if let Some(h) = reply_handle {
                             for reply in pty_replies {
@@ -506,16 +553,21 @@ impl FleetManager {
                 });
             }
             Err(e) => {
-                {
+                let stale = {
                     let mut guard = inner.lock().unwrap();
-                    guard.handle = None;
-                    guard.state = ConnectionState::Disconnected(Some(e.to_string()));
-                    let msg = format!(
-                        "\r\n\x1b[31m[connection error: {e} — press Ctrl+Shift+R to reconnect]\x1b[0m\r\n"
-                    );
-                    guard.terminal.write_bytes(msg.as_bytes());
-                }
-                if let Some(w) = &wake {
+                    if guard.closed || guard.generation != expected_gen {
+                        true
+                    } else {
+                        guard.handle = None;
+                        guard.state = ConnectionState::Disconnected(Some(e.to_string()));
+                        let msg = format!(
+                            "\r\n\x1b[31m[connection error: {e} — press Ctrl+Shift+R to reconnect]\x1b[0m\r\n"
+                        );
+                        guard.terminal.write_bytes(msg.as_bytes());
+                        false
+                    }
+                };
+                if !stale && let Some(w) = &wake {
                     w();
                 }
             }

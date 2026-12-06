@@ -2,27 +2,47 @@
 
 # a440mux
 
-A ClusterSSH replacement written in Rust, built on `libghostty-vt`, `russh`, and `wgpu`.
+A ClusterSSH replacement written in Rust, built on `libghostty-vt`, `russh`,
+and `wgpu`.
 
 <br clear="left" />
 
-`a440mux` connects to your hosts over SSH in-process (no local `ssh` child processes or PTYs per host), broadcasts keystrokes across them, and highlights where output diverges. The name comes from A440, the concert tuning pitch — when a group of machines is supposed to be in tune, it helps to see which one isn't.
+`a440mux` connects to your hosts over SSH in-process (no local `ssh` child
+processes or PTYs per host), broadcasts keystrokes across them, and highlights
+where output diverges. The name comes from A440, the concert tuning pitch -
+when a group of machines is supposed to be in tune, it helps to see which one
+isn't.
 
 ![a440mux on 12 DOMjudge judgehosts: broadcast checks spot a failed judgedaemon, an old kernel, a full disk, and a missing pypy3; the judgedaemon and pypy3 get fixed](docs/demo-domjudge.gif)
 
-Twelve simulated DOMjudge judgehosts: running checks across all of them highlights the misbehaving hosts so you can isolate and fix them.
+Twelve simulated DOMjudge judgehosts: running checks across all of them
+highlights the misbehaving hosts so you can isolate and fix them.
 
 ## What it does
 
-- Speaks SSH directly via `russh`, reading `~/.ssh/config` (including `ProxyJump` and `Include`), authenticating through `ssh-agent` or identity files, and verifying `~/.ssh/known_hosts` with an interactive prompt or `--tofu`.
-- Broadcasts to all hosts by default, or narrows to one host or a subset via `Ctrl+Click`, `@tag`, or glob patterns.
-- Diffs panes inline across up to 64 connected hosts (visible panes first), normalizing out shell prompts, hostnames, IPs, timestamps, and PIDs. Clicking `Outliers`, `Fail`, `Disc`, or `Auth` in the top bar targets those hosts. Exit-code tracking (`Fail`) uses OSC 133 shell integration, while password detection (`Auth`) and diffing work with any shell.
-- Supports paginated grids (5×5 by default), a Focus + Filmstrip layout for larger groups of hosts, scrollback search across all panes, and Tokyo Day / Tokyo Dark themes.
-- Takes hosts from CLI arguments (`~/.ssh/config` aliases or `[user@]host[:port]`), Ansible INI inventories (`--ansible`, combinable with extra CLI hosts), or local shells (`--local N`, the default when run with no arguments).
+- Speaks SSH directly via `russh`, reading `~/.ssh/config` (including
+  `ProxyJump` and `Include`), authentication through `ssh-agent` or identity
+  files, and verifying `~/.ssh/known_hosts` with an interactive prompt or
+  `--tofu`.
+- Broadcasts to all hosts by default, or narrows to one host or a subset, e.g.
+  via `Ctrl+Click`.
+- Diffs panes inline across up to 64 connected hosts (visible panes first),
+  normalizing out shell prompts, hostnames, IPs, timestamps, and PIDs.
+- Clicking `Outliers`, `Fail`, `Disc`, or `Auth` in the top bar targets those
+  hosts.
+- Supports paginated grids (5×5 by default), a Focus + Filmstrip layout for
+  larger groups of hosts and scrollback search across all panes.
+- Takes hosts from CLI arguments (`~/.ssh/config` aliases or
+  `[user@]host[:port]`), Ansible INI inventories (`--ansible`, combinable with
+  extra CLI hosts), or local shells (`--local N`, the default when run with no
+  arguments).
 
 ## Install
 
-Prebuilt Linux tarballs and Debian/Ubuntu `.deb` packages are available on the [Releases](https://github.com/meisterT/a440mux/releases) page. They target `x86_64` and `arm64` on glibc 2.35+ (Debian 12+, Ubuntu 22.04+) with `libghostty-vt` linked statically.
+Prebuilt Linux tarballs and Debian/Ubuntu `.deb` packages are available on the
+[Releases](https://github.com/meisterT/a440mux/releases) page. They target
+`x86_64` and `arm64` on glibc 2.35+ (Debian 12+, Ubuntu 22.04+) with
+`libghostty-vt` linked statically.
 
 ```bash
 # Debian / Ubuntu
@@ -35,7 +55,13 @@ install -m 755 a440mux-*/a440mux ~/.local/bin/
 
 ### Building from source
 
-You need a compiled `libghostty-vt` from [Ghostty](https://github.com/ghostty-org/ghostty) (`zig build -Demit-lib-vt=true -Doptimize=ReleaseFast`) and standard Linux GUI dev libraries (`pkg-config`, `libfontconfig1-dev`, `libx11-dev`, `libxkbcommon-dev`, `libwayland-dev`). The build script looks in `$LIBGHOSTTY_VT_LIB_DIR`, `~/ghostty/zig-out/lib`, and `/usr/local/lib` automatically. Set `LIBGHOSTTY_VT_STATIC=1` to link statically.
+You need a compiled `libghostty-vt` from
+[Ghostty](https://github.com/ghostty-org/ghostty) (`zig build
+-Demit-lib-vt=true -Doptimize=ReleaseFast`) and standard Linux GUI dev
+libraries (`pkg-config`, `libfontconfig1-dev`, `libx11-dev`,
+`libxkbcommon-dev`, `libwayland-dev`). The build script looks in
+`$LIBGHOSTTY_VT_LIB_DIR`, `~/ghostty/zig-out/lib`, and `/usr/local/lib`
+automatically. Set `LIBGHOSTTY_VT_STATIC=1` to link statically.
 
 ```bash
 cargo build --release --bin a440mux
@@ -58,11 +84,15 @@ a440mux --ansible ./inventory.ini --group web
 a440mux web-01 web-02 --theme tokyo-dark --max-cols 3 --max-rows 3 --tofu
 ```
 
-Run `a440mux --help` for the full flag list. Theme, font size, and diff toggles are saved to `~/.config/a440mux/config.toml`, where you can also set `font_family`, `max_scrollback`, `max_cols`, and `max_rows`.
+Run `a440mux --help` for the full flag list. Theme, font size, and diff toggles
+are saved to `~/.config/a440mux/config.toml`, where you can also set
+`font_family`, `max_scrollback`, `max_cols`, and `max_rows`.
 
 ## Shortcuts
 
-Shortcuts use `Ctrl+Shift`, `Ctrl+Alt`, or `Alt` so normal `Ctrl+<key>` chords pass through to your shell, `vim`, and `tmux`. Press `F1` or `Ctrl+Shift+?` in the app to view this list.
+Shortcuts use `Ctrl+Shift`, `Ctrl+Alt`, or `Alt` so normal `Ctrl+<key>` chords
+pass through to your shell, `vim`, and `tmux`. Press `F1` or `Ctrl+Shift+?` in
+the app to view this list.
 
 | Key / Mouse | Action |
 | :--- | :--- |

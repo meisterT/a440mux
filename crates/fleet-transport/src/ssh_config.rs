@@ -505,5 +505,61 @@ mod tests {
         let bracket_v6 = crate::ssh::parse_jump_spec("admin@[2001:db8::1]:2222", &cfg);
         assert_eq!(bracket_v6.hostname, "2001:db8::1");
         assert_eq!(bracket_v6.port, 2222);
+
+        // user@host splits at the last '@' and Host matching is case-insensitive
+        let at_user = crate::ssh::parse_jump_spec("alice@corp@APP-01", &cfg);
+        assert_eq!(at_user.user, "alice@corp");
+        assert_eq!(at_user.hostname, "10.0.0.1");
+    }
+
+    #[test]
+    fn include_inside_host_is_scoped_and_nested_relative_paths_resolve_from_root() {
+        let dir =
+            std::env::temp_dir().join(format!("a440mux_test_ssh_include_{}", std::process::id()));
+        let sub = dir.join("conf.d");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&sub).unwrap();
+
+        // Nested file referenced relative to root `dir`, not `conf.d`
+        std::fs::write(dir.join("nested.conf"), "Port 2299\n").unwrap();
+        std::fs::write(
+            sub.join("prod.conf"),
+            "User prod_included\nInclude nested.conf\n",
+        )
+        .unwrap();
+        let main_cfg = dir.join("config");
+        std::fs::write(
+            &main_cfg,
+            "\
+Host prod-*
+    Include conf.d/prod.conf
+    ProxyJump prod-bastion
+
+Match all
+    ServerAliveInterval 45
+
+Host *
+    User fallback_user
+",
+        )
+        .unwrap();
+
+        let cfg = SshConfig::load_from_path(&main_cfg).unwrap();
+
+        // prod-01 inherits included User, nested Port, post-Include ProxyJump, and Match all keepalive
+        let prod = cfg.resolve("prod-01");
+        assert_eq!(prod.user, "prod_included");
+        assert_eq!(prod.port, 2299);
+        assert_eq!(prod.proxy_jump, vec!["prod-bastion"]);
+        assert_eq!(prod.server_alive_interval, 45);
+
+        // dev-01 must NOT receive anything from the Include inside `Host prod-*` or its post-Include options
+        let dev = cfg.resolve("dev-01");
+        assert_eq!(dev.user, "fallback_user");
+        assert_eq!(dev.port, 22);
+        assert!(dev.proxy_jump.is_empty());
+        assert_eq!(dev.server_alive_interval, 45);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

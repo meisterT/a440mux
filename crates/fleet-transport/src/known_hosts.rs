@@ -421,4 +421,87 @@ mod tests {
 
         let _ = fs::remove_file(&path);
     }
+
+    #[test]
+    fn known_hosts_ports_cert_authority_dedup_and_saved_algorithms() {
+        let path = std::env::temp_dir().join(format!(
+            "a440mux_test_known_hosts_ports_{}.txt",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+
+        let ed1 = gen_pub(Algorithm::Ed25519);
+        let ed2 = gen_pub(Algorithm::Ed25519);
+        let ecdsa = gen_pub(Algorithm::Ecdsa {
+            curve: russh::keys::EcdsaCurve::NistP256,
+        });
+
+        let salt = b"fedcba98765432109876";
+        let hashed_2222 = format!(
+            "|1|{}|{}",
+            b64_encode(salt),
+            b64_encode(&hmac_sha1(salt, b"[hashport.test]:2222"))
+        );
+
+        let content = format!(
+            "@cert-authority *.ca.test {}\n\
+             [port.test]:2222 {}\n\
+             {hashed_2222} {}\n\
+             multi.test {}\n\
+             multi.test {}\n\
+             @revoked multi.test {}\n",
+            ed1.to_openssh().unwrap(),
+            ed1.to_openssh().unwrap(),
+            ed1.to_openssh().unwrap(),
+            ecdsa.to_openssh().unwrap(),
+            ed1.to_openssh().unwrap(),
+            ed2.to_openssh().unwrap(),
+        );
+        fs::write(&path, content).unwrap();
+        let kh = KnownHosts::open(path.clone());
+
+        // @cert-authority is never treated as a regular host key
+        assert!(matches!(
+            kh.verify("srv.ca.test", 22, &ed1),
+            HostKeyStatus::Unknown { .. }
+        ));
+
+        // Non-default port matches only [host]:2222, not port 22 or port 2200
+        assert_eq!(kh.verify("port.test", 2222, &ed1), HostKeyStatus::Trusted);
+        assert!(matches!(
+            kh.verify("port.test", 22, &ed1),
+            HostKeyStatus::Unknown { .. }
+        ));
+        assert!(matches!(
+            kh.verify("port.test", 2200, &ed1),
+            HostKeyStatus::Unknown { .. }
+        ));
+
+        // Hashed non-default port entry works only on port 2222
+        assert_eq!(
+            kh.verify("hashport.test", 2222, &ed1),
+            HostKeyStatus::Trusted
+        );
+        assert!(matches!(
+            kh.verify("hashport.test", 22, &ed1),
+            HostKeyStatus::Unknown { .. }
+        ));
+
+        // saved_key_algorithms preserves order and skips @revoked / @cert-authority
+        assert_eq!(
+            kh.saved_key_algorithms("multi.test", 22),
+            vec![ecdsa.algorithm(), ed1.algorithm()]
+        );
+        assert!(kh.saved_key_algorithms("srv.ca.test", 22).is_empty());
+
+        // trust_and_save deduplicates repeated saves for the same host/key
+        kh.trust_and_save("new.test", 22, &ed1).unwrap();
+        let count_after_first = fs::read_to_string(&path).unwrap().lines().count();
+        kh.trust_and_save("new.test", 22, &ed1).unwrap();
+        let count_after_second = fs::read_to_string(&path).unwrap().lines().count();
+        assert_eq!(count_after_first, count_after_second);
+        assert_eq!(kh.verify("new.test", 22, &ed1), HostKeyStatus::Trusted);
+
+        let _ = fs::remove_file(&path);
+    }
 }

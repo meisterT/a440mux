@@ -844,4 +844,72 @@ mod tests {
         mgr.send_raw_bytes(b"date\r");
         assert_eq!(sent.lock().unwrap().len(), 3);
     }
+
+    #[tokio::test]
+    async fn targeting_safety_exact_tags_empty_subset_and_utf8_launcher() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(RecordingTransport {
+            sent: Arc::clone(&sent),
+        });
+        let hosts = vec![
+            HostEntry {
+                alias: "prod-01".into(),
+                hostname: "10.0.1.1".into(),
+                port: 22,
+                user: "deploy".into(),
+                tags: vec!["prod".into()],
+                identity_files: vec![],
+                proxy_jump: vec![],
+                keepalive_interval_secs: 30,
+            },
+            HostEntry {
+                alias: "nonprod-01".into(),
+                hostname: "10.0.2.1".into(),
+                port: 22,
+                user: "deploy".into(),
+                tags: vec!["nonprod".into()],
+                identity_files: vec![],
+                proxy_jump: vec![],
+                keepalive_interval_secs: 30,
+            },
+            HostEntry {
+                alias: "preprod-01".into(),
+                hostname: "10.0.3.1".into(),
+                port: 22,
+                user: "deploy".into(),
+                tags: vec!["preprod".into()],
+                identity_files: vec![],
+                proxy_jump: vec![],
+                keepalive_interval_secs: 30,
+            },
+        ];
+        let mut mgr = FleetManager::new(transport, hosts, PtySize::default(), 500).unwrap();
+        mgr.connect_all().await;
+
+        // @prod must match ONLY prod-01 (never nonprod or preprod)
+        let items = query_launcher(&mgr, "@prod");
+        let target_ids = items.iter().find_map(|item| match &item.action {
+            LauncherAction::TargetSessions(ids) => Some(ids.clone()),
+            _ => None,
+        });
+        assert_eq!(target_ids, Some(vec![SessionId(0)]));
+
+        // Non-ASCII launcher queries must never panic
+        let _ = query_launcher(&mgr, "日本語");
+        let _ = query_launcher(&mgr, "web-ünïx");
+        let conn = query_launcher(&mgr, "CONNECT extra-host");
+        assert!(conn.iter().any(|i| matches!(
+            &i.action,
+            LauncherAction::ConnectNewHost(h) if h == "extra-host"
+        )));
+
+        // Closing the only host in a Subset must leave Subset empty (not fall back to Single on a neighbor)
+        mgr.scope = BroadcastScope::Subset(BTreeSet::from([SessionId(0)]));
+        assert!(mgr.close_session(SessionId(0)));
+        assert_eq!(mgr.scope, BroadcastScope::Subset(BTreeSet::new()));
+        assert!(mgr.target_session_ids().is_empty());
+        sent.lock().unwrap().clear();
+        mgr.send_raw_bytes(b"rm -rf /tmp/test\r");
+        assert!(sent.lock().unwrap().is_empty());
+    }
 }

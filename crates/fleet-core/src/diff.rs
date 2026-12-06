@@ -34,31 +34,88 @@ pub fn row_to_string(row: &RenderedRow) -> String {
     s
 }
 
+fn is_host_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+fn contains_token_bounded(text: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let nlen = needle.len();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + nlen;
+        let left_ok = idx == 0 || !is_host_token_char(bytes[idx - 1]);
+        let right_ok = end == bytes.len() || !is_host_token_char(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+        while start < bytes.len() && !text.is_char_boundary(start) {
+            start += 1;
+        }
+    }
+    false
+}
+
+fn replace_token_bounded(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let nlen = needle.len();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut search = 0;
+    while let Some(rel) = text[search..].find(needle) {
+        let idx = search + rel;
+        let end = idx + nlen;
+        let left_ok = idx == 0 || !is_host_token_char(bytes[idx - 1]);
+        let right_ok = end == bytes.len() || !is_host_token_char(bytes[end]);
+        if left_ok && right_ok {
+            out.push_str(&text[last..idx]);
+            out.push_str(replacement);
+            last = end;
+            search = end;
+        } else {
+            search = idx + 1;
+            while search < bytes.len() && !text.is_char_boundary(search) {
+                search += 1;
+            }
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 fn strip_host_token(mut s: String, host: &str) -> String {
     if !host.is_empty() {
-        s = s.replace(host, "<HOST>");
+        s = replace_token_bounded(&s, host, "<HOST>");
     }
     if let Some(short) = host.split('.').next()
         && short.len() >= 3
         && short != host
         && !short.chars().all(|c| c.is_ascii_digit())
     {
-        s = s.replace(short, "<HOST>");
+        s = replace_token_bounded(&s, short, "<HOST>");
     }
     s
 }
 
-/// Normalize per-host noise (shell prompts, alias & hostname, IPs, ISO timestamps, PIDs) before diffing.
+/// Normalize per-host noise (shell prompts, IPs, alias & hostname, ISO timestamps, PIDs) before diffing.
 pub fn normalize_host_noise(text: &str, alias: &str, hostname: &str) -> String {
     let s = RE_SHELL_PROMPT.replace_all(text, "<PROMPT> ").into_owned();
+    let s = RE_ISO_TS.replace_all(&s, "<TS>").into_owned();
+    let s = RE_IPV4.replace_all(&s, "<IP>").into_owned();
     let s = strip_host_token(s, alias);
     let s = if hostname != alias {
         strip_host_token(s, hostname)
     } else {
         s
     };
-    let s = RE_ISO_TS.replace_all(&s, "<TS>");
-    let s = RE_IPV4.replace_all(&s, "<IP>");
     let s = RE_PID.replace_all(&s, "pid=<PID>");
     s.trim().to_string()
 }
@@ -207,7 +264,7 @@ pub fn compute_viewport_diff(
                             && other
                                 .lines
                                 .get(r_idx)
-                                .map(|l| l.contains(p.alias))
+                                .map(|l| contains_token_bounded(l, p.alias))
                                 .unwrap_or(false)
                     });
                 let host_shared = !p.hostname.is_empty()
@@ -217,7 +274,7 @@ pub fn compute_viewport_diff(
                             && other
                                 .lines
                                 .get(r_idx)
-                                .map(|l| l.contains(p.hostname))
+                                .map(|l| contains_token_bounded(l, p.hostname))
                                 .unwrap_or(false)
                     });
                 let eff_alias = if alias_shared { "" } else { p.alias };
@@ -255,7 +312,7 @@ pub fn compute_viewport_diff(
                 .into_iter()
                 .map(|(norm_s, (c, raw_s))| (norm_s, c, raw_s))
                 .collect();
-            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+            ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
             let top = ranked[0];
             let second_count = ranked.get(1).map(|r| r.1).unwrap_or(0);
             // Pick unique plurality (count >= 2 and strictly ahead of runner-up); otherwise fall back to focused REF
@@ -415,5 +472,34 @@ mod tests {
         // Exactly one pane matches the fallback baseline (0 diffs), the other has 1 diff
         assert_eq!(diff_counts.iter().filter(|&&c| c == 0).count(), 1);
         assert_eq!(diff_counts.iter().filter(|&&c| c == 1).count(), 1);
+
+        // Word-boundary hostname stripping: `app` must not corrupt `application`,
+        // and `web-1` must not be flagged as shared when another pane prints `web-10`.
+        assert_eq!(
+            normalize_output("application running on app", "app"),
+            "application running on <HOST>"
+        );
+        let fleet10 = vec![
+            PaneLines {
+                session_id: SessionId(0),
+                alias: "web-1",
+                hostname: "10.0.0.1",
+                lines: vec!["host=web-1 ok".into()],
+            },
+            PaneLines {
+                session_id: SessionId(1),
+                alias: "web-10",
+                hostname: "10.0.0.10",
+                lines: vec!["host=web-10 ok".into()],
+            },
+            PaneLines {
+                session_id: SessionId(2),
+                alias: "web-11",
+                hostname: "10.0.0.11",
+                lines: vec!["host=web-11 ok".into()],
+            },
+        ];
+        let fleet10_diff = compute_viewport_diff(&fleet10, Some(SessionId(0)), true);
+        assert!(!fleet10_diff.any_diff_rows);
     }
 }

@@ -143,8 +143,29 @@ impl FleetApp {
             let mut owned_extra: Vec<(SessionId, RenderSnapshot)> = Vec::new();
             let mut diff_ids = Vec::new();
 
-            for s in self.fleet.sessions.iter().take(64) {
-                if !s.connection_state().is_connected() || s.is_scrolled_back() {
+            // Prioritize visible panes first so later grid pages always participate in the 64-pane diff cap
+            let mut seen_diff = std::collections::HashSet::new();
+            for (pane, _) in &pane_snaps {
+                if diff_ids.len() >= 64 {
+                    break;
+                }
+                if let Some(s) = self.fleet.session(pane.session_id)
+                    && s.connection_state().is_connected()
+                    && !s.is_scrolled_back()
+                    && visible_snaps.contains_key(&s.id)
+                    && seen_diff.insert(s.id)
+                {
+                    diff_ids.push(s.id);
+                }
+            }
+            for s in &self.fleet.sessions {
+                if diff_ids.len() >= 64 {
+                    break;
+                }
+                if !seen_diff.insert(s.id)
+                    || !s.connection_state().is_connected()
+                    || s.is_scrolled_back()
+                {
                     continue;
                 }
                 if visible_snaps.contains_key(&s.id) {

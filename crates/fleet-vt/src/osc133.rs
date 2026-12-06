@@ -63,6 +63,7 @@ impl Osc133Tracker {
         self.line_buf.clear();
         self.integration.waiting_for_password = false;
         self.integration.phase = CommandPhase::Unknown;
+        self.integration.last_exit_code = None;
     }
 
     pub fn feed(&mut self, data: &[u8]) {

@@ -175,6 +175,8 @@ pub struct FleetApp {
     needs_redraw: bool,
     streaming_wake_armed: bool,
     challenge_grace_armed: bool,
+    quit_confirm_at: Option<Instant>,
+    should_quit: bool,
 }
 
 impl FleetApp {
@@ -276,6 +278,8 @@ impl FleetApp {
             needs_redraw: true,
             streaming_wake_armed: false,
             challenge_grace_armed: false,
+            quit_confirm_at: None,
+            should_quit: false,
         };
         event_loop.run_app(&mut app)?;
         Ok(())
@@ -898,7 +902,7 @@ impl FleetApp {
                             Key::Character(c)
                                 if matches!(
                                     c.to_ascii_lowercase().as_str(),
-                                    "?" | "/" | "k" | "b" | "f" | "t" | "d" | "n" | "r" | "w" | "c" | "v" | "!" | "1" | "@" | "2"
+                                    "?" | "/" | "k" | "b" | "f" | "t" | "d" | "n" | "r" | "w" | "q" | "c" | "v" | "!" | "1" | "@" | "2"
                                 )
                         )
         );
@@ -906,7 +910,7 @@ impl FleetApp {
             return false;
         }
         if repeat {
-            // Swallow held repeats on bound Ctrl+Shift shortcuts so holding Ctrl+Shift+W/T never cascades
+            // Swallow held repeats on bound Ctrl+Shift shortcuts so holding Ctrl+Shift+W/Q/T never cascades
             return true;
         }
 
@@ -935,6 +939,22 @@ impl FleetApp {
                 self.reconnect_disconnected_targets()
             }
             Key::Character(c) if c.eq_ignore_ascii_case("w") => self.close_focused_pane(),
+            Key::Character(c) if c.eq_ignore_ascii_case("q") => {
+                if self.fleet.sessions.is_empty()
+                    || self
+                        .quit_confirm_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(2500))
+                {
+                    self.should_quit = true;
+                } else {
+                    self.quit_confirm_at = Some(Instant::now());
+                    let n = self.fleet.sessions.len();
+                    let noun = if n == 1 { "pane" } else { "panes" };
+                    self.show_toast(format!(
+                        "Press Ctrl+Shift+Q again to quit ({n} {noun} open)"
+                    ));
+                }
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("c") => self.copy_selection_or_pane(),
             Key::Character(c) if c.eq_ignore_ascii_case("v") => {
                 if self.input_focus == InputFocus::Terminal {
@@ -1771,12 +1791,22 @@ impl ApplicationHandler<UserEvent> for FleetApp {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let unshifted = event.key_without_modifiers();
+                let is_quit_chord = self.modifiers.control_key()
+                    && self.modifiers.shift_key()
+                    && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("q"));
+                if !is_quit_chord {
+                    self.quit_confirm_at = None;
+                }
                 self.handle_key(
                     &event.logical_key,
                     Some(&unshifted),
                     event.text.as_deref(),
                     event.repeat,
                 );
+                if self.should_quit {
+                    event_loop.exit();
+                    return;
+                }
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => {

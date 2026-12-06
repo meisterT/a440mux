@@ -78,6 +78,7 @@ Shortcuts use `Ctrl+Shift`, `Ctrl+Alt`, or `Alt` so normal `Ctrl+<key>` chords p
 | `Ctrl+Shift+F` | Search scrollback (`Enter` / `Shift+Enter` to jump) |
 | `Ctrl+Shift+R` | Reconnect disconnected targeted hosts |
 | `Ctrl+Shift+W` | Close focused pane |
+| `Ctrl+Shift+Q` | Quit app (press twice if panes are open) |
 | `Ctrl+Shift+T` | Toggle light / dark theme |
 | `Ctrl+=` / `-` / `0` | Font size up / down / reset |
 | `Ctrl+Shift+C` / `V` | Copy selection (or screen) / paste to targets |

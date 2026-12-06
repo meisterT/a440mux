@@ -1994,6 +1994,7 @@ impl FleetApp {
                         ("Ctrl+PgUp/PgDn", "Previous / next grid page"),
                         ("Ctrl+Shift+R", "Reconnect disconnected hosts"),
                         ("Ctrl+Shift+W", "Close focused pane"),
+                        ("Ctrl+Shift+Q", "Quit (press twice if open)"),
                         ("Ctrl+Shift+T", "Toggle light / dark theme"),
                     ],
                 ),

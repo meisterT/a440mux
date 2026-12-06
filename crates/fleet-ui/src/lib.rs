@@ -1688,15 +1688,19 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                 self.needs_redraw = false;
                 self.poll_background();
                 self.build_frame();
+                if self.atlas.take_evicted() {
+                    self.build_frame();
+                }
                 let clear = self.theme.clear_rgba;
                 if let Some(renderer) = &mut self.renderer {
                     match renderer.render(&mut self.atlas, &self.draw_list, clear) {
                         Ok(()) => {}
-                        Err(wgpu::SurfaceError::Lost) => {
+                        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                             if let Some(win) = &self.window {
                                 let phys = win.inner_size();
                                 renderer.resize(phys.width, phys.height);
                             }
+                            self.request_redraw();
                         }
                         Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
                         Err(_) => {}

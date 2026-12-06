@@ -39,6 +39,7 @@ pub struct GlyphAtlas {
     cursor_y: u32,
     shelf_height: u32,
     pub dirty: bool,
+    evicted: bool,
     pub cell_width: f32,
     pub cell_height: f32,
     pub baseline: f32,
@@ -91,6 +92,7 @@ impl GlyphAtlas {
             cursor_y: 1,
             shelf_height: 0,
             dirty: true,
+            evicted: false,
             cell_width,
             cell_height: line_height,
             baseline,
@@ -102,6 +104,11 @@ impl GlyphAtlas {
 
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    /// Returns true if the glyph atlas overflowed and cleared mid-frame, requiring a frame rebuild.
+    pub fn take_evicted(&mut self) -> bool {
+        std::mem::replace(&mut self.evicted, false)
     }
 
     pub fn get_or_rasterize(
@@ -229,6 +236,7 @@ impl GlyphAtlas {
                 self.cursor_x = 1;
                 self.cursor_y = 1;
                 self.shelf_height = 0;
+                self.evicted = true;
             }
 
             let ax = self.cursor_x;

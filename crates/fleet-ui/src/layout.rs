@@ -148,8 +148,11 @@ pub fn compute_layout(
             let visible = &session_ids[start..end];
 
             let n = visible.len();
+            let max_c = max_cols.max(1);
+            let max_r = max_rows.max(1);
+            let min_cols = n.div_ceil(max_r).max(1);
             let cols = (n as f32).sqrt().ceil() as usize;
-            let cols = cols.clamp(1, max_cols.max(1));
+            let cols = cols.clamp(min_cols, max_c);
             let rows = n.div_ceil(cols).max(1);
 
             let cell_w =
@@ -226,5 +229,34 @@ fn make_pane(session_id: SessionId, outer: Rect) -> PaneLayout {
         outer,
         header,
         content,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_layout_respects_max_rows() {
+        let ids: Vec<SessionId> = (0..8).map(SessionId).collect();
+        let layout = compute_layout(
+            1200.0,
+            600.0,
+            ViewMode::Grid,
+            &ids,
+            Some(SessionId(0)),
+            None,
+            4,
+            2,
+            0,
+            false,
+        );
+        assert_eq!(layout.panes.len(), 8);
+        let distinct_ys: std::collections::BTreeSet<i32> = layout
+            .panes
+            .iter()
+            .map(|p| p.outer.y.round() as i32)
+            .collect();
+        assert_eq!(distinct_ys.len(), 2);
     }
 }

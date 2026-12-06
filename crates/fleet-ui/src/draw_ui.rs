@@ -354,9 +354,11 @@ impl FleetApp {
                 }
             }
         };
-        let pill_w = self.atlas.measure_text(&pill_text, true, true, FONT_MD) + 22.0;
+        let raw_pill_w = self.atlas.measure_text(&pill_text, true, true, FONT_MD) + 22.0;
+        let max_pill_w = (w - pill_x - 20.0).max(60.0);
+        let pill_w = raw_pill_w.min(max_pill_w);
         let pill_rect = Rect {
-            x: (w - pill_w - 10.0).max(200.0),
+            x: (w - pill_w - 10.0).max(pill_x + 10.0),
             y: 6.0,
             w: pill_w,
             h: 22.0,
@@ -1412,11 +1414,6 @@ impl FleetApp {
                         }
                     }
                 };
-            if let Some(spans) = diff_spans {
-                let mut dt = t.diff_token_bg;
-                dt[3] *= dim_mult;
-                draw_word_spans(&mut self.draw_list, spans, dt);
-            }
             for (c_idx, cell) in row.cells.iter().enumerate() {
                 if cell.width == CellWidth::SpacerTail || cell.width == CellWidth::SpacerHead {
                     continue;
@@ -1441,6 +1438,11 @@ impl FleetApp {
                         cell.bg.to_f32_rgba(1.0),
                     );
                 }
+            }
+            if let Some(spans) = diff_spans {
+                let mut dt = t.diff_token_bg;
+                dt[3] *= dim_mult;
+                draw_word_spans(&mut self.draw_list, spans, dt);
             }
             if !search_spans.is_empty() {
                 let mut shl = if is_current_hit_row {
@@ -1547,54 +1549,60 @@ impl FleetApp {
         if snap.cursor.visible {
             let cx = pane.content.x + snap.cursor.x as f32 * cw;
             let cy = pane.content.y + snap.cursor.y as f32 * ch;
-            match snap.cursor.style {
-                CursorStyle::Bar => self.draw_list.rounded_rect(
-                    Rect {
-                        x: cx,
-                        y: cy + 1.0,
-                        w: 2.0,
-                        h: ch - 2.0,
-                    },
-                    1.0,
-                    cur_color,
-                ),
-                CursorStyle::Underline => self.draw_list.rect(
-                    Rect {
-                        x: cx,
-                        y: cy + ch - 2.0,
-                        w: cw,
-                        h: 2.0,
-                    },
-                    cur_color,
-                ),
-                CursorStyle::BlockHollow => self.draw_list.rounded_border(
-                    Rect {
-                        x: cx,
-                        y: cy,
-                        w: cw,
-                        h: ch,
-                    },
-                    2.0,
-                    1.5,
-                    cur_color,
-                ),
-                CursorStyle::Block => {
-                    let drawn_in_cell = snap
-                        .rows_data
-                        .get(snap.cursor.y as usize)
-                        .and_then(|r| r.cells.get(snap.cursor.x as usize))
-                        .is_some();
-                    if !drawn_in_cell {
-                        self.draw_list.rounded_rect(
-                            Rect {
-                                x: cx,
-                                y: cy,
-                                w: cw,
-                                h: ch,
-                            },
-                            2.0,
-                            cur_color,
-                        );
+            let in_bounds = cx >= pane.content.x
+                && cx + cw <= pane.content.x + pane.content.w + 2.0
+                && cy >= pane.content.y
+                && cy + ch <= pane.content.y + pane.content.h + 2.0;
+            if in_bounds {
+                match snap.cursor.style {
+                    CursorStyle::Bar => self.draw_list.rounded_rect(
+                        Rect {
+                            x: cx,
+                            y: cy + 1.0,
+                            w: 2.0,
+                            h: ch - 2.0,
+                        },
+                        1.0,
+                        cur_color,
+                    ),
+                    CursorStyle::Underline => self.draw_list.rect(
+                        Rect {
+                            x: cx,
+                            y: cy + ch - 2.0,
+                            w: cw,
+                            h: 2.0,
+                        },
+                        cur_color,
+                    ),
+                    CursorStyle::BlockHollow => self.draw_list.rounded_border(
+                        Rect {
+                            x: cx,
+                            y: cy,
+                            w: cw,
+                            h: ch,
+                        },
+                        2.0,
+                        1.5,
+                        cur_color,
+                    ),
+                    CursorStyle::Block => {
+                        let drawn_in_cell = snap
+                            .rows_data
+                            .get(snap.cursor.y as usize)
+                            .and_then(|r| r.cells.get(snap.cursor.x as usize))
+                            .is_some();
+                        if !drawn_in_cell {
+                            self.draw_list.rounded_rect(
+                                Rect {
+                                    x: cx,
+                                    y: cy,
+                                    w: cw,
+                                    h: ch,
+                                },
+                                2.0,
+                                cur_color,
+                            );
+                        }
                     }
                 }
             }

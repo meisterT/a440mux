@@ -13,6 +13,8 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+repository = "https://github.com/meisterT/a440mux"
+authors = ["Tobias Werth <werth@cs.fau.de>"]
 
 [workspace.dependencies]
 ghostty-vt-sys = { path = "crates/ghostty-vt-sys" }

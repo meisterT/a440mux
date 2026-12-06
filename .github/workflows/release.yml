@@ -12,6 +12,7 @@ permissions:
 env:
   GHOSTTY_COMMIT: 4c725242b7dbe8c77c6e227ef1f9540c5ef17921
   ZIG_VERSION: 0.16.0
+  CARGO_DEB_VERSION: 3.8.0
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -105,10 +106,30 @@ jobs:
           tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           ls -lh "dist/${NAME}.tar.gz"
 
+      - name: Cache cargo-deb
+        id: cargo-deb-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-deb
+          key: cargo-deb-${{ matrix.os }}-${{ runner.arch }}-${{ env.CARGO_DEB_VERSION }}
+
+      - name: Install cargo-deb
+        if: steps.cargo-deb-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deb --version "${CARGO_DEB_VERSION}" --locked
+
+      - name: Package Debian archive
+        run: |
+          cargo deb -p fleet-ui --no-build --no-strip -o dist/
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+          ls -lh dist/*.deb
+
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
 
   publish:
     name: Publish GitHub Release
@@ -128,9 +149,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd artifacts
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum *.tar.gz *.deb > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release create "${GITHUB_REF_NAME}" *.tar.gz SHA256SUMS.txt \
+          gh release create "${GITHUB_REF_NAME}" *.tar.gz *.deb SHA256SUMS.txt \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes

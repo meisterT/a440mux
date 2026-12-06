@@ -3,7 +3,9 @@ name = "fleet-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GPU-accelerated wgpu + cosmic-text UI for a440mux fleet terminal"
+repository.workspace = true
+authors.workspace = true
+description = "GPU-accelerated ClusterSSH replacement written in Rust"
 
 [[bin]]
 name = "a440mux"
@@ -29,3 +31,20 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 wgpu.workspace = true
 winit.workspace = true
+
+[package.metadata.deb]
+name = "a440mux"
+maintainer = "Tobias Werth <werth@cs.fau.de>"
+copyright = "2026, Tobias Werth <werth@cs.fau.de>"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+A ClusterSSH replacement written in Rust, built on libghostty-vt, russh, and wgpu. \
+Connects to multiple hosts over SSH in-process, broadcasts keystrokes across them, \
+and highlights where output diverges so broken or outlier machines stand out."""
+depends = "$auto, libfontconfig1, libxkbcommon0, libwayland-client0 | libx11-6"
+section = "net"
+priority = "optional"
+assets = [
+    ["target/release/a440mux", "usr/bin/a440mux", "755"],
+    ["../../README.md", "usr/share/doc/a440mux/README.md", "644"],
+]

@@ -18,9 +18,13 @@ Twelve DOMjudge judgehosts (simulated): one broadcast command per check, and the
 
 ## Install
 
-Prebuilt Linux binaries (`x86_64` and `arm64`, with `libghostty-vt` linked statically) are available on the [Releases](https://github.com/meisterT/a440mux/releases) page:
+Prebuilt Linux tarballs and Debian/Ubuntu `.deb` packages (`x86_64` and `arm64`, with `libghostty-vt` linked statically) are available on the [Releases](https://github.com/meisterT/a440mux/releases) page:
 
 ```bash
+# Debian / Ubuntu
+sudo apt install ./a440mux_*.deb
+
+# Or from tarball
 tar -xzf a440mux-*.tar.gz
 install -m 755 a440mux-*/a440mux ~/.local/bin/
 ```

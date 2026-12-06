@@ -25,6 +25,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::atlas::GlyphAtlas;
@@ -82,6 +83,7 @@ pub(crate) struct SelectionState {
     pub(crate) anchor: (u16, u16),
     pub(crate) head: (u16, u16),
     pub(crate) dragging: bool,
+    pub(crate) active: bool,
 }
 
 impl SelectionState {
@@ -94,7 +96,7 @@ impl SelectionState {
     }
 
     pub(crate) fn contains(&self, col: u16, row: u16) -> bool {
-        if self.anchor == self.head {
+        if !self.active {
             return false;
         }
         let ((sc, sr), (ec, er)) = self.normalized_bounds();
@@ -172,6 +174,7 @@ pub struct FleetApp {
     last_window_title: String,
     needs_redraw: bool,
     streaming_wake_armed: bool,
+    challenge_grace_armed: bool,
 }
 
 impl FleetApp {
@@ -272,6 +275,7 @@ impl FleetApp {
             last_window_title: String::new(),
             needs_redraw: true,
             streaming_wake_armed: false,
+            challenge_grace_armed: false,
         };
         event_loop.run_app(&mut app)?;
         Ok(())
@@ -617,7 +621,13 @@ impl FleetApp {
         }
     }
 
-    fn handle_key(&mut self, key: &Key, text: Option<&str>, repeat: bool) {
+    fn handle_key(
+        &mut self,
+        key: &Key,
+        unshifted_key: Option<&Key>,
+        text: Option<&str>,
+        repeat: bool,
+    ) {
         // 1. Unknown host key modal
         if !self.pending_challenges.is_empty() {
             if repeat {
@@ -725,15 +735,19 @@ impl FleetApp {
                     self.move_focus_direction(0.0, 1.0);
                     return;
                 }
-                Key::Character(c) if !repeat && c == "1" => {
-                    self.fleet.view_mode = ViewMode::Grid;
-                    self.fleet.zoomed = None;
-                    self.sync_page_to_focused();
+                Key::Character(c) if c == "1" => {
+                    if !repeat {
+                        self.fleet.view_mode = ViewMode::Grid;
+                        self.fleet.zoomed = None;
+                        self.sync_page_to_focused();
+                    }
                     return;
                 }
-                Key::Character(c) if !repeat && c == "2" => {
-                    self.fleet.view_mode = ViewMode::FocusFilmstrip;
-                    self.fleet.zoomed = None;
+                Key::Character(c) if c == "2" => {
+                    if !repeat {
+                        self.fleet.view_mode = ViewMode::FocusFilmstrip;
+                        self.fleet.zoomed = None;
+                    }
                     return;
                 }
                 _ => {}
@@ -762,7 +776,15 @@ impl FleetApp {
         // 7. Per-target raw keystroke forwarding
         let mut any_sent = false;
         for id in self.fleet.target_session_ids() {
-            let bytes = encode_key_for_session(&self.fleet, id, key, self.modifiers, text, repeat);
+            let bytes = encode_key_for_session(
+                &self.fleet,
+                id,
+                key,
+                unshifted_key,
+                self.modifiers,
+                text,
+                repeat,
+            );
             if !bytes.is_empty() {
                 any_sent = true;
                 if let Some(s) = self.fleet.session(id) {
@@ -782,20 +804,23 @@ impl FleetApp {
 
     fn handle_global_shortcut(&mut self, key: &Key, shift: bool, alt: bool, repeat: bool) -> bool {
         if alt {
-            if repeat {
-                return false;
-            }
             match key {
                 Key::Character(c) if c.eq_ignore_ascii_case("f") => {
-                    self.apply_filter_with_toast(TargetFilter::Failed);
+                    if !repeat {
+                        self.apply_filter_with_toast(TargetFilter::Failed);
+                    }
                     return true;
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("o") => {
-                    self.apply_filter_with_toast(TargetFilter::Outliers);
+                    if !repeat {
+                        self.apply_filter_with_toast(TargetFilter::Outliers);
+                    }
                     return true;
                 }
                 Key::Character(c) if c.eq_ignore_ascii_case("d") => {
-                    self.apply_filter_with_toast(TargetFilter::Disconnected);
+                    if !repeat {
+                        self.apply_filter_with_toast(TargetFilter::Disconnected);
+                    }
                     return true;
                 }
                 _ => {}
@@ -815,8 +840,10 @@ impl FleetApp {
                 self.set_font_size(self.atlas.font_size - 1.5);
                 return true;
             }
-            Key::Character(c) if c == "0" && !shift && !repeat => {
-                self.set_font_size(AppConfig::default().font_size);
+            Key::Character(c) if c == "0" && !shift => {
+                if !repeat {
+                    self.set_font_size(AppConfig::default().font_size);
+                }
                 return true;
             }
             Key::Named(NamedKey::PageUp) if multi_page_grid => {
@@ -976,6 +1003,9 @@ impl FleetApp {
                 .terminal
                 .scroll_viewport(fleet_vt::ScrollAction::Row(scroll_row));
         }
+        if self.selection.map(|s| s.session_id) == Some(sid) {
+            self.selection = None;
+        }
         self.search_idx = idx;
         self.search_jumped = true;
     }
@@ -991,6 +1021,9 @@ impl FleetApp {
                 self.last_pane_dims.remove(&id);
                 if self.selection.map(|s| s.session_id) == Some(id) {
                     self.selection = None;
+                }
+                if self.input_focus == InputFocus::SearchBar {
+                    self.rebuild_search_hits(false);
                 }
                 self.sync_page_to_focused();
                 self.show_toast(format!("Closed pane '{alias}'"));
@@ -1081,33 +1114,58 @@ impl FleetApp {
                 anchor: (0, cell.1),
                 head: (max_c, cell.1),
                 dragging: false,
+                active: true,
             });
             self.sync_selection_to_primary();
             return;
         }
-        let col = (cell.0 as usize).min(row.cells.len() - 1);
+        let mut col = (cell.0 as usize).min(row.cells.len() - 1);
+        if row.cells[col].width == CellWidth::SpacerTail && col > 0 {
+            col -= 1;
+        }
         let cell_is_word = |i: usize| -> bool {
-            row.cells
-                .get(i)
-                .and_then(|c| c.text.chars().next())
-                .map(is_word_char)
-                .unwrap_or(false)
+            let Some(c) = row.cells.get(i) else {
+                return false;
+            };
+            if c.width == CellWidth::SpacerTail {
+                return i > 0
+                    && row
+                        .cells
+                        .get(i - 1)
+                        .and_then(|p| p.text.chars().next())
+                        .map(is_word_char)
+                        .unwrap_or(false);
+            }
+            c.text.chars().next().map(is_word_char).unwrap_or(false)
         };
         if !cell_is_word(col) {
+            let end_col = if row.cells[col].width == CellWidth::Wide && col + 1 < row.cells.len() {
+                col + 1
+            } else {
+                col
+            };
             self.selection = Some(SelectionState {
                 session_id: id,
                 anchor: (col as u16, cell.1),
-                head: (col as u16, cell.1),
+                head: (end_col as u16, cell.1),
                 dragging: false,
+                active: true,
             });
+            self.sync_selection_to_primary();
             return;
         }
         let mut start = col;
         while start > 0 && cell_is_word(start - 1) {
             start -= 1;
         }
+        if row.cells[start].width == CellWidth::SpacerTail && start > 0 {
+            start -= 1;
+        }
         let mut end = col;
         while end + 1 < row.cells.len() && cell_is_word(end + 1) {
+            end += 1;
+        }
+        if row.cells[end].width == CellWidth::Wide && end + 1 < row.cells.len() {
             end += 1;
         }
         self.selection = Some(SelectionState {
@@ -1115,6 +1173,7 @@ impl FleetApp {
             anchor: (start as u16, cell.1),
             head: (end as u16, cell.1),
             dragging: false,
+            active: true,
         });
         self.sync_selection_to_primary();
     }
@@ -1193,7 +1252,7 @@ impl FleetApp {
     }
 
     fn extract_selection_text(&self, sel: SelectionState) -> Option<String> {
-        if sel.anchor == sel.head {
+        if !sel.active {
             return None;
         }
         let snap = self.fleet.session(sel.session_id)?.snapshot()?;
@@ -1203,7 +1262,16 @@ impl FleetApp {
             let Some(row) = snap.rows_data.get(r as usize) else {
                 continue;
             };
-            let start_c = if r == sr { sc as usize } else { 0 };
+            let mut start_c = if r == sr { sc as usize } else { 0 };
+            if start_c > 0
+                && row
+                    .cells
+                    .get(start_c)
+                    .map(|c| c.width == CellWidth::SpacerTail)
+                    .unwrap_or(false)
+            {
+                start_c -= 1;
+            }
             let end_c = if r == er {
                 (ec as usize + 1).min(row.cells.len())
             } else {
@@ -1446,6 +1514,7 @@ impl FleetApp {
                                 anchor: cell,
                                 head: cell,
                                 dragging: true,
+                                active: false,
                             });
                         }
                     }
@@ -1519,6 +1588,9 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                     let cell = self.pixel_to_cell(pane, self.cursor_pos.0, self.cursor_pos.1);
                     if let Some(s) = &mut self.selection {
                         s.head = cell;
+                        if s.head != s.anchor {
+                            s.active = true;
+                        }
                     }
                     self.request_redraw();
                 }
@@ -1556,9 +1628,11 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(sel) = &mut self.selection {
+                if let Some(sel) = &mut self.selection
+                    && sel.dragging
+                {
                     sel.dragging = false;
-                    if sel.anchor == sel.head {
+                    if !sel.active {
                         self.selection = None;
                     } else {
                         self.sync_selection_to_primary();
@@ -1660,6 +1734,7 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                             &self.fleet,
                             id,
                             &arrow,
+                            None,
                             self.modifiers,
                             None,
                             false,
@@ -1681,7 +1756,13 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                 self.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.handle_key(&event.logical_key, event.text.as_deref(), event.repeat);
+                let unshifted = event.key_without_modifiers();
+                self.handle_key(
+                    &event.logical_key,
+                    Some(&unshifted),
+                    event.text.as_deref(),
+                    event.repeat,
+                );
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => {
@@ -1721,11 +1802,19 @@ impl ApplicationHandler<UserEvent> for FleetApp {
         let mut next_wake: Option<Instant> = None;
 
         // Wake when host-key 350ms grace period finishes so dimmed trust buttons brighten automatically
+        let mut grace_pending = false;
         if let Some(shown) = self.challenge_shown_at {
             let ready_at = shown + Duration::from_millis(355);
             if ready_at > now {
+                grace_pending = true;
                 next_wake = Some(next_wake.map_or(ready_at, |cur| cur.min(ready_at)));
             }
+        }
+        if grace_pending {
+            self.challenge_grace_armed = true;
+        } else if self.challenge_grace_armed {
+            self.challenge_grace_armed = false;
+            self.request_redraw();
         }
 
         let mut any_streaming = false;

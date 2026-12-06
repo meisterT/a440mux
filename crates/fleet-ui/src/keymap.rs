@@ -9,6 +9,7 @@ pub fn encode_key_for_session(
     fleet: &FleetManager,
     id: SessionId,
     key: &Key,
+    unshifted_key: Option<&Key>,
     mods: ModifiersState,
     text: Option<&str>,
     repeat: bool,
@@ -28,7 +29,7 @@ pub fn encode_key_for_session(
             gmods |= gsys::GHOSTTY_MODS_SUPER;
         }
         let clean_utf8 = text.filter(|t| !t.chars().any(|c| c.is_control()));
-        let unshifted_cp = match key {
+        let unshifted_cp = match unshifted_key.unwrap_or(key) {
             Key::Character(c) => c.chars().next(),
             _ => None,
         };

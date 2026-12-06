@@ -78,6 +78,9 @@ impl FleetApp {
             let rows = (pane.content.h / ch).floor().max(2.0) as u16;
             if self.last_pane_dims.get(&pane.session_id).copied() != Some((cols, rows)) {
                 self.last_pane_dims.insert(pane.session_id, (cols, rows));
+                if self.selection.map(|s| s.session_id) == Some(pane.session_id) {
+                    self.selection = None;
+                }
                 let sz = PtySize {
                     cols,
                     rows,
@@ -103,6 +106,9 @@ impl FleetApp {
             for sid in all_ids {
                 if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
                     self.last_pane_dims.insert(sid, (cols, rows));
+                    if self.selection.map(|s| s.session_id) == Some(sid) {
+                        self.selection = None;
+                    }
                     self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
                 }
             }
@@ -1467,7 +1473,8 @@ impl FleetApp {
 
                 if let Some(sel) = self.selection
                     && sel.session_id == pane.session_id
-                    && sel.contains(c_idx as u16, r_idx as u16)
+                    && (sel.contains(c_idx as u16, r_idx as u16)
+                        || (is_wide && sel.contains((c_idx + 1) as u16, r_idx as u16)))
                 {
                     let mut sel_col = t.border_focused;
                     sel_col[3] = 0.30;

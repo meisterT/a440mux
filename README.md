@@ -16,7 +16,16 @@ Twelve DOMjudge judgehosts (simulated): one broadcast command per check, and the
 - Supports paginated grids (5×5 by default), a Focus + Filmstrip layout for larger fleets, scrollback search across all hosts, and Tokyo Day / Tokyo Dark themes.
 - Takes hosts from CLI arguments (`~/.ssh/config` aliases or `[user@]host[:port]`), Ansible INI inventories (`--ansible`), or local shells (`--local N`) for testing.
 
-## Building
+## Install
+
+Prebuilt Linux binaries (`x86_64` and `arm64`, with `libghostty-vt` linked statically) are available on the [Releases](https://github.com/meisterT/a440mux/releases) page:
+
+```bash
+tar -xzf a440mux-*.tar.gz
+install -m 755 a440mux-*/a440mux ~/.local/bin/
+```
+
+### Building from source
 
 You need a compiled `libghostty-vt` from [Ghostty](https://github.com/ghostty-org/ghostty). The build script looks in `$LIBGHOSTTY_VT_LIB_DIR`, `~/ghostty/zig-out/lib`, and `/usr/local/lib` automatically. Set `LIBGHOSTTY_VT_STATIC=1` to link statically.
 
@@ -29,16 +38,16 @@ cargo test --workspace
 
 ```bash
 # Try it locally with 4 shells (no SSH needed)
-cargo run --release --bin a440mux -- --local 4
+a440mux --local 4
 
 # Connect using ~/.ssh/config aliases or direct targets
-cargo run --release --bin a440mux -- web-01 web-02 admin@db-01:2222
+a440mux web-01 web-02 admin@db-01:2222
 
 # Load from an Ansible INI inventory
-cargo run --release --bin a440mux -- --ansible ./inventory.ini --group web
+a440mux --ansible ./inventory.ini --group web
 
 # Dark theme, smaller grid pages, auto-trust unknown host keys
-cargo run --release --bin a440mux -- web-01 web-02 --theme tokyo-dark --max-cols 3 --max-rows 3 --tofu
+a440mux web-01 web-02 --theme tokyo-dark --max-cols 3 --max-rows 3 --tofu
 ```
 
 Run `a440mux --help` for the full flag list. Theme and font size changes are saved to `~/.config/a440mux/config.toml`.

@@ -76,6 +76,9 @@ Move focus between panes.
 .B Ctrl+Shift+Enter
 Zoom focused pane (or double-click its header).
 .TP
+.BR Ctrl+PgUp " / " PgDn
+Previous / next grid page when paginated.
+.TP
 .BR Ctrl+Shift+D " / " N
 Toggle inline diff / diff normalization.
 .TP
@@ -102,10 +105,20 @@ Increase, decrease, or reset font size.
 .TP
 .BR Ctrl+Shift+C " / " V
 Copy selection (or screen) / paste to targeted hosts.
+.TP
+.BR Double-click " / " Triple-click
+Select word / line (middle-click pastes to the clicked pane).
+.TP
+.B Shift+Wheel
+Scroll all targeted panes together.
+.TP
+.BR F1 " / " Ctrl+Shift+?
+Show or hide the in-app keyboard shortcut reference.
 .SH FILES
 .TP
 .I ~/.config/a440mux/config.toml
-Persisted theme, font size, and font family settings.
+Persisted theme, font size, font family, diff toggles (\fBinline_diff\fR, \fBnormalize_diff\fR),
+\fBmax_scrollback\fR, \fBmax_cols\fR, and \fBmax_rows\fR settings.
 .TP
 .I ~/.ssh/config
 SSH host aliases, usernames, ports, identity files, and \fBProxyJump\fR rules.

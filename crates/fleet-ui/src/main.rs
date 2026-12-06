@@ -33,7 +33,7 @@ impl CliTheme {
 #[command(
     name = "a440mux",
     version,
-    about = "Modern multi-host SSH fleet terminal powered by libghostty-vt"
+    about = "A ClusterSSH replacement written in Rust"
 )]
 struct Cli {
     /// SSH host aliases (resolved via ~/.ssh/config) or [user@]host[:port] targets

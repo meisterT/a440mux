@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostBlock {
     pub patterns: Vec<String>,
+    /// Enclosing `Host` pattern conditions inherited from parent `Include` directives.
+    pub guard_patterns: Vec<Vec<String>>,
     pub hostname: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
@@ -42,11 +44,16 @@ impl SshConfig {
 
     pub fn load_from_path(path: &Path) -> std::io::Result<Self> {
         let mut blocks = Vec::new();
-        Self::load_into(path, 0, &mut blocks)?;
+        Self::load_into(path, 0, &[], &mut blocks)?;
         Ok(Self { blocks })
     }
 
-    fn load_into(path: &Path, depth: usize, blocks: &mut Vec<HostBlock>) -> std::io::Result<()> {
+    fn load_into(
+        path: &Path,
+        depth: usize,
+        enclosing_guards: &[Vec<String>],
+        blocks: &mut Vec<HostBlock>,
+    ) -> std::io::Result<()> {
         if depth > 4 {
             return Ok(());
         }
@@ -55,13 +62,13 @@ impl SshConfig {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        Self::parse_into(&content, Some(&base_dir), depth, blocks);
+        Self::parse_into(&content, Some(&base_dir), depth, enclosing_guards, blocks);
         Ok(())
     }
 
     pub fn parse(input: &str) -> Self {
         let mut blocks: Vec<HostBlock> = Vec::new();
-        Self::parse_into(input, None, 0, &mut blocks);
+        Self::parse_into(input, None, 0, &[], &mut blocks);
         Self { blocks }
     }
 
@@ -69,6 +76,7 @@ impl SshConfig {
         input: &str,
         include_base: Option<&Path>,
         depth: usize,
+        enclosing_guards: &[Vec<String>],
         blocks: &mut Vec<HostBlock>,
     ) {
         let mut current: Option<HostBlock> = None;
@@ -90,6 +98,10 @@ impl SshConfig {
                     if let Some(block) = current.take() {
                         blocks.push(block);
                     }
+                    let mut nested_guards = enclosing_guards.to_vec();
+                    if let Some(ref pats) = prev_patterns {
+                        nested_guards.push(pats.clone());
+                    }
                     for pat in val.split_whitespace() {
                         let expanded = if pat.starts_with('~') {
                             expand_tilde(pat)
@@ -102,12 +114,13 @@ impl SshConfig {
                             }
                         };
                         for inc_path in expand_include_glob(&expanded) {
-                            let _ = Self::load_into(&inc_path, depth + 1, blocks);
+                            let _ = Self::load_into(&inc_path, depth + 1, &nested_guards, blocks);
                         }
                     }
                     if let Some(patterns) = prev_patterns {
                         current = Some(HostBlock {
                             patterns,
+                            guard_patterns: enclosing_guards.to_vec(),
                             ..Default::default()
                         });
                     }
@@ -122,6 +135,7 @@ impl SshConfig {
                 let patterns = val.split_whitespace().map(|s| s.to_string()).collect();
                 current = Some(HostBlock {
                     patterns,
+                    guard_patterns: enclosing_guards.to_vec(),
                     ..Default::default()
                 });
                 continue;
@@ -138,14 +152,16 @@ impl SshConfig {
                 };
                 current = Some(HostBlock {
                     patterns,
+                    guard_patterns: enclosing_guards.to_vec(),
                     ..Default::default()
                 });
                 continue;
             }
 
-            // Options before any `Host` line apply to `*`
+            // Options before any `Host` line apply to `*` (still scoped by enclosing_guards)
             let block = current.get_or_insert_with(|| HostBlock {
                 patterns: vec!["*".to_string()],
+                guard_patterns: enclosing_guards.to_vec(),
                 ..Default::default()
             });
 
@@ -209,7 +225,12 @@ impl SshConfig {
         let mut server_alive_interval: Option<u64> = None;
 
         for block in &self.blocks {
-            if !patterns_match(&block.patterns, alias) {
+            if !patterns_match(&block.patterns, alias)
+                || !block
+                    .guard_patterns
+                    .iter()
+                    .all(|g| patterns_match(g, alias))
+            {
                 continue;
             }
             if hostname.is_none() {

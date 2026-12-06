@@ -2,10 +2,12 @@
 //! host variables (`ansible_host`, `ansible_user`, `ansible_port`, `ansible_ssh_private_key_file`),
 //! and numeric range patterns like `web-[01:04].example.com`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
-use crate::{HostEntry, InventoryError, default_port, default_user};
+use fleet_transport::SshConfig;
+
+use crate::{HostEntry, InventoryError};
 
 pub struct AnsibleInventory {
     path: PathBuf,
@@ -20,6 +22,14 @@ impl AnsibleInventory {
     pub fn parse_str(
         content: &str,
         group_filter: Option<&str>,
+    ) -> Result<Vec<HostEntry>, InventoryError> {
+        Self::parse_str_with_ssh_config(content, group_filter, &SshConfig::default())
+    }
+
+    pub fn parse_str_with_ssh_config(
+        content: &str,
+        group_filter: Option<&str>,
+        ssh_config: &SshConfig,
     ) -> Result<Vec<HostEntry>, InventoryError> {
         let mut group_order: Vec<String> = Vec::new();
         let mut group_hosts: BTreeMap<String, Vec<RawHost>> = BTreeMap::new();
@@ -96,11 +106,14 @@ impl AnsibleInventory {
             }
         }
 
-        // Resolve parent groups for each group via `:children`
-        let mut group_ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // Build child -> direct parents map so we can walk ancestors by true depth
+        let mut direct_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (parent, children) in &group_children {
             for child in children {
-                collect_ancestors(child, parent, &group_children, &mut group_ancestors);
+                direct_parents
+                    .entry(child.clone())
+                    .or_default()
+                    .push(parent.clone());
             }
         }
 
@@ -120,11 +133,8 @@ impl AnsibleInventory {
             let Some(raws) = group_hosts.get(grp) else {
                 continue;
             };
-            // Ancestors first, then direct group so child group vars override parent group vars.
-            let mut ordered_groups: Vec<String> = group_ancestors
-                .get(grp)
-                .map(|anc| anc.iter().cloned().collect())
-                .unwrap_or_default();
+            // Ancestors sorted by descending depth (root ancestors first -> immediate parents -> direct group)
+            let mut ordered_groups = ancestors_by_depth(grp, &direct_parents);
             ordered_groups.push(grp.clone());
 
             for raw in raws {
@@ -157,30 +167,43 @@ impl AnsibleInventory {
                 continue;
             };
             vars.extend(host_vars);
-            if let Some(filter) = group_filter
-                && !groups.contains(filter)
-            {
-                continue;
+            if let Some(filter) = group_filter {
+                let matches_filter = match filter {
+                    "all" => true,
+                    "ungrouped" => groups.is_empty(),
+                    other => groups.contains(other),
+                };
+                if !matches_filter {
+                    continue;
+                }
             }
 
             let (alias_host, alias_port) = split_host_port(&alias);
-            let hostname = vars
+            let lookup_key = vars
                 .get("ansible_host")
-                .cloned()
-                .unwrap_or_else(|| alias_host.to_string());
+                .map(String::as_str)
+                .unwrap_or(alias_host);
+            let ssh = ssh_config.resolve(lookup_key);
+
+            let hostname = if let Some(h) = vars.get("ansible_host") {
+                if ssh.hostname != lookup_key {
+                    ssh.hostname
+                } else {
+                    h.clone()
+                }
+            } else {
+                ssh.hostname
+            };
             let port = vars
                 .get("ansible_port")
                 .and_then(|p| p.parse::<u16>().ok())
                 .or(alias_port)
-                .unwrap_or_else(default_port);
-            let user = vars
-                .get("ansible_user")
-                .cloned()
-                .unwrap_or_else(default_user);
+                .unwrap_or(ssh.port);
+            let user = vars.get("ansible_user").cloned().unwrap_or(ssh.user);
             let identity_files = vars
                 .get("ansible_ssh_private_key_file")
                 .map(|p| vec![expand_tilde(p)])
-                .unwrap_or_default();
+                .unwrap_or(ssh.identity_files);
 
             let tags: Vec<String> = groups.into_iter().collect();
 
@@ -191,8 +214,8 @@ impl AnsibleInventory {
                 user,
                 tags,
                 identity_files,
-                proxy_jump: Vec::new(),
-                keepalive_interval_secs: 30,
+                proxy_jump: ssh.proxy_jump,
+                keepalive_interval_secs: ssh.server_alive_interval,
             });
         }
 
@@ -201,7 +224,8 @@ impl AnsibleInventory {
 
     pub fn list_hosts(&self) -> Result<Vec<HostEntry>, InventoryError> {
         let content = std::fs::read_to_string(&self.path)?;
-        Self::parse_str(&content, self.group_filter.as_deref())
+        let ssh_config = SshConfig::load_default();
+        Self::parse_str_with_ssh_config(&content, self.group_filter.as_deref(), &ssh_config)
     }
 }
 
@@ -211,32 +235,50 @@ struct RawHost {
     vars: BTreeMap<String, String>,
 }
 
-fn collect_ancestors(
-    child: &str,
-    parent: &str,
-    all_children: &BTreeMap<String, Vec<String>>,
-    ancestors: &mut BTreeMap<String, BTreeSet<String>>,
-) {
-    let inserted = ancestors
-        .entry(child.to_string())
-        .or_default()
-        .insert(parent.to_string());
-    if !inserted {
-        return;
-    }
-    if let Some(grandchildren) = all_children.get(child) {
-        for gc in grandchildren {
-            collect_ancestors(gc, parent, all_children, ancestors);
+/// Return all ancestor groups ordered from deepest ancestor (furthest from `group`) down to
+/// immediate parents so more-specific child groups override less-specific parent groups.
+fn ancestors_by_depth(group: &str, direct_parents: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut depths: BTreeMap<String, usize> = BTreeMap::new();
+    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    if let Some(parents) = direct_parents.get(group) {
+        for p in parents {
+            if p != group {
+                queue.push_back((p.clone(), 1));
+            }
         }
     }
+    while let Some((cur, d)) = queue.pop_front() {
+        if d > 32 {
+            continue;
+        }
+        let prev = depths.get(&cur).copied().unwrap_or(0);
+        if d <= prev {
+            continue;
+        }
+        depths.insert(cur.clone(), d);
+        if let Some(parents) = direct_parents.get(&cur) {
+            for p in parents {
+                if p != group {
+                    queue.push_back((p.clone(), d + 1));
+                }
+            }
+        }
+    }
+    let mut ordered: Vec<(String, usize)> = depths.into_iter().collect();
+    ordered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ordered.into_iter().map(|(g, _)| g).collect()
 }
 
 fn strip_inline_comment(line: &str) -> &str {
+    // In Ansible INI inventories, `;` only starts a full-line comment, while `#` can start an inline comment.
+    if line.trim_start().starts_with(';') {
+        return "";
+    }
     let mut in_quotes = false;
     for (idx, ch) in line.char_indices() {
         match ch {
             '"' | '\'' => in_quotes = !in_quotes,
-            '#' | ';' if !in_quotes => return &line[..idx],
+            '#' if !in_quotes => return &line[..idx],
             _ => {}
         }
     }
@@ -383,5 +425,49 @@ ansible_user=other_group_user
 
         assert_eq!(hosts[2].hostname, "2001:db8::2");
         assert_eq!(hosts[2].port, 2222);
+    }
+
+    #[test]
+    fn ansible_resolves_ssh_config_depth_and_builtin_groups() {
+        let ini = r#"
+; full-line comment
+solo-host
+
+[leaf]
+web-01 some_var=a;b ansible_port=2200
+
+[mid:children]
+leaf
+
+[mid:vars]
+ansible_user=mid_user
+
+[top:children]
+mid
+
+[top:vars]
+ansible_user=top_user
+"#;
+        let ssh = SshConfig::parse(
+            r#"
+            Host web-*
+                ProxyJump bastion.internal
+                User ssh_user
+                Port 2222
+            "#,
+        );
+        let all = AnsibleInventory::parse_str_with_ssh_config(ini, Some("all"), &ssh).unwrap();
+        assert_eq!(all.len(), 2);
+
+        let ungrouped =
+            AnsibleInventory::parse_str_with_ssh_config(ini, Some("ungrouped"), &ssh).unwrap();
+        assert_eq!(ungrouped.len(), 1);
+        assert_eq!(ungrouped[0].alias, "solo-host");
+
+        let leaf = AnsibleInventory::parse_str_with_ssh_config(ini, Some("leaf"), &ssh).unwrap();
+        assert_eq!(leaf.len(), 1);
+        assert_eq!(leaf[0].user, "mid_user"); // immediate parent overrides grandparent
+        assert_eq!(leaf[0].port, 2200); // mid-line `;` did not strip ansible_port
+        assert_eq!(leaf[0].proxy_jump, vec!["bastion.internal"]);
     }
 }

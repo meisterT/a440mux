@@ -25,10 +25,6 @@ pub struct HostEntry {
     pub keepalive_interval_secs: u64,
 }
 
-pub(crate) fn default_port() -> u16 {
-    22
-}
-
 pub(crate) fn default_user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))

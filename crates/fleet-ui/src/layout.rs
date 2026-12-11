@@ -139,7 +139,7 @@ pub fn compute_layout(
     }
 
     match view_mode {
-        ViewMode::Grid => {
+        ViewMode::Grid | ViewMode::Merge => {
             let per_page = (max_cols.max(1) * max_rows.max(1)).max(1);
             let total_pages = session_ids.len().div_ceil(per_page).max(1);
             let current_page = requested_page.min(total_pages - 1);

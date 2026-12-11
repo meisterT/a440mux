@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use fleet_core::{
     BroadcastScope, ConnectionState, LauncherAction, PaneDiff, PaneLines, SessionId, TargetFilter,
-    ViewMode, ViewportDiff, compute_viewport_diff, query_launcher, row_to_string,
+    ViewMode, ViewportDiff, compute_viewport_diff, group_identical_panes, query_launcher,
+    row_to_string,
 };
 use fleet_transport::{HostKeyDecision, PtySize};
 use fleet_vt::{CellWidth, CursorStyle, RenderSnapshot};
@@ -45,7 +46,9 @@ impl FleetApp {
         if (eff_cols, eff_rows) != (self.eff_cols, self.eff_rows) {
             self.eff_cols = eff_cols;
             self.eff_rows = eff_rows;
-            if self.fleet.view_mode == ViewMode::Grid && self.fleet.zoomed.is_none() {
+            if matches!(self.fleet.view_mode, ViewMode::Grid | ViewMode::Merge)
+                && self.fleet.zoomed.is_none()
+            {
                 self.sync_page_to_focused();
             }
         }
@@ -53,11 +56,63 @@ impl FleetApp {
         let ids: Vec<SessionId> = self.fleet.sessions.iter().map(|s| s.id).collect();
         let show_bottom_bar = self.input_focus == InputFocus::SearchBar;
 
+        // In Merge view, group connected, non-scrolled sessions with identical normalized output
+        // into equivalence classes (largest cluster first), keeping disconnected/scrolled hosts standalone.
+        self.merged_groups.clear();
+        self.merged_group_order.clear();
+        let mut pre_snaps: HashMap<SessionId, RenderSnapshot> = HashMap::new();
+        let display_ids: Vec<SessionId> = if self.fleet.view_mode == ViewMode::Merge
+            && self.fleet.zoomed.is_none()
+        {
+            let mut groupable_ids = Vec::new();
+            let mut standalone_ids = Vec::new();
+            for s in &self.fleet.sessions {
+                if groupable_ids.len() < 64
+                    && s.connection_state().is_connected()
+                    && !s.is_scrolled_back()
+                    && let Some(snap) = s.snapshot()
+                {
+                    pre_snaps.insert(s.id, snap);
+                    groupable_ids.push(s.id);
+                } else {
+                    standalone_ids.push(s.id);
+                }
+            }
+            let lines_input: Vec<PaneLines<'_>> = groupable_ids
+                .iter()
+                .filter_map(|&sid| {
+                    let s = self.fleet.session(sid)?;
+                    let snap = pre_snaps.get(&sid)?;
+                    Some(PaneLines {
+                        session_id: sid,
+                        alias: s.host.alias.as_str(),
+                        hostname: s.host.hostname.as_str(),
+                        lines: snap.rows_data.iter().map(row_to_string).collect(),
+                    })
+                })
+                .collect();
+            let groups =
+                group_identical_panes(&lines_input, self.fleet.focused, self.fleet.normalize_diff);
+            let mut reps = Vec::with_capacity(groups.len() + standalone_ids.len());
+            for g in groups {
+                reps.push(g.representative);
+                self.merged_groups.insert(g.representative, g.members);
+            }
+            for sid in standalone_ids {
+                reps.push(sid);
+                self.merged_groups.insert(sid, vec![sid]);
+            }
+            self.merged_group_order = reps.clone();
+            reps
+        } else {
+            ids
+        };
+
         let layout = compute_layout(
             w,
             h,
             self.fleet.view_mode,
-            &ids,
+            &display_ids,
             self.fleet.focused,
             self.fleet.zoomed,
             eff_cols,
@@ -65,7 +120,9 @@ impl FleetApp {
             self.grid_page,
             show_bottom_bar,
         );
-        if self.fleet.view_mode == ViewMode::Grid && self.fleet.zoomed.is_none() {
+        if matches!(self.fleet.view_mode, ViewMode::Grid | ViewMode::Merge)
+            && self.fleet.zoomed.is_none()
+        {
             self.grid_page = layout.current_page;
         }
 
@@ -114,19 +171,19 @@ impl FleetApp {
             }
         }
 
-        // Snapshot visible panes once
+        // Snapshot visible panes once (reusing Merge pre-snapshots when dimensions didn't change)
         let pane_snaps: Vec<(PaneLayout, Option<RenderSnapshot>)> = layout
             .panes
             .iter()
             .map(|&pane| {
-                (
-                    pane,
-                    self.fleet
-                        .session(pane.session_id)
-                        .and_then(|s| s.snapshot()),
-                )
+                let snap = self
+                    .fleet
+                    .session(pane.session_id)
+                    .and_then(|s| s.snapshot());
+                (pane, snap)
             })
             .collect();
+        drop(pre_snaps);
 
         // Unified fleet-wide viewport diff across connected, non-scrolled sessions (up to 64)
         let mut diff_map: HashMap<SessionId, PaneDiff> = HashMap::new();
@@ -293,14 +350,15 @@ impl FleetApp {
 
         let mut pill_x = 10.0f32;
 
-        // Grid | Focus segmented control (22 px height, R_CTRL radius)
+        // Grid | Focus | Merge segmented control (22 px height, R_CTRL radius)
         if self.fleet.sessions.len() > 1 {
             let grid_w = self.atlas.measure_text("Grid", true, true, FONT_MD) + 20.0;
             let focus_w = self.atlas.measure_text("Focus", true, true, FONT_MD) + 20.0;
+            let merge_w = self.atlas.measure_text("Merge", true, true, FONT_MD) + 20.0;
             let seg_bg = Rect {
                 x: pill_x,
                 y: 6.0,
-                w: grid_w + focus_w + 5.0,
+                w: grid_w + focus_w + merge_w + 6.0,
                 h: 22.0,
             };
             self.draw_list.rounded_rect(seg_bg, R_CTRL, t.pill_bg);
@@ -308,6 +366,7 @@ impl FleetApp {
             for (label, mode, tw) in [
                 ("Grid", ViewMode::Grid, grid_w),
                 ("Focus", ViewMode::FocusFilmstrip, focus_w),
+                ("Merge", ViewMode::Merge, merge_w),
             ] {
                 let r = Rect {
                     x: tx,
@@ -350,7 +409,15 @@ impl FleetApp {
 
         // Right-aligned Broadcast Scope pill (calm sentence case)
         let total = self.fleet.sessions.len();
-        let visible_ids: BTreeSet<SessionId> = layout.panes.iter().map(|p| p.session_id).collect();
+        let mut visible_ids: BTreeSet<SessionId> = BTreeSet::new();
+        for p in &layout.panes {
+            visible_ids.insert(p.session_id);
+            if let Some(members) = self.merged_groups.get(&p.session_id) {
+                for &m in members {
+                    visible_ids.insert(m);
+                }
+            }
+        }
         let off_screen = targets
             .iter()
             .filter(|id| !visible_ids.contains(id))
@@ -950,14 +1017,49 @@ impl FleetApp {
         };
         let t = self.theme;
         let scope_color = self.scope_accent();
-        let is_focused = self.fleet.focused == Some(pane.session_id);
-        let is_targeted = targets.contains(&pane.session_id);
+        let group_members: Vec<SessionId> = self
+            .merged_groups
+            .get(&pane.session_id)
+            .filter(|m| m.len() > 1)
+            .cloned()
+            .unwrap_or_default();
+        let is_merged = group_members.len() > 1;
+        let is_focused = if is_merged {
+            self.fleet
+                .focused
+                .is_some_and(|f| group_members.contains(&f))
+        } else {
+            self.fleet.focused == Some(pane.session_id)
+        };
+        let targeted_in_group = if is_merged {
+            group_members
+                .iter()
+                .filter(|id| targets.contains(id))
+                .count()
+        } else {
+            usize::from(targets.contains(&pane.session_id))
+        };
+        let is_targeted = targeted_in_group > 0;
         let dimmed = self.fleet.scope != BroadcastScope::All && !is_targeted;
         let conn_state = session.connection_state();
         let last_exit = session.last_exit_code();
         let sb = session.scrollbar();
         let alias = session.host.alias.clone();
         let scrolled_lines = sb.total.saturating_sub(sb.offset + sb.len);
+
+        // Subtle stacked-card shadow underneath merged groups
+        if is_merged {
+            self.draw_list.rounded_rect(
+                Rect {
+                    x: pane.outer.x + 4.0,
+                    y: pane.outer.y + 3.0,
+                    w: (pane.outer.w - 8.0).max(1.0),
+                    h: pane.outer.h,
+                },
+                R_CARD,
+                t.header_divider,
+            );
+        }
 
         // Pane card
         self.draw_list.rounded_rect(pane.outer, R_CARD, t.pane_bg);
@@ -1070,13 +1172,64 @@ impl FleetApp {
         }
 
         // Omit `· Idle` AND `· Streaming` text so header never flickers under btop / tail -f
-        let mut title = alias;
-        if matches!(
-            conn_state,
-            ConnectionState::Connecting
-                | ConnectionState::WaitingForInput
-                | ConnectionState::Disconnected(_)
-        ) {
+        let mut title_x = dot_x + 11.0;
+        let mut title = if is_merged {
+            let count_lbl = if self.fleet.scope != BroadcastScope::All
+                && targeted_in_group > 0
+                && targeted_in_group < group_members.len()
+            {
+                format!("{targeted_in_group}/{}", group_members.len())
+            } else {
+                format!("×{}", group_members.len())
+            };
+            let bw = self.atlas.measure_text(&count_lbl, true, true, FONT_SM) + 12.0;
+            let mut bg = if is_targeted {
+                t.pill_active_bg
+            } else {
+                t.pill_bg
+            };
+            let mut fg = if is_targeted {
+                t.pill_active_fg
+            } else {
+                t.text_secondary
+            };
+            bg[3] *= badge_alpha;
+            fg[3] *= badge_alpha;
+            let br = Rect {
+                x: title_x,
+                y: pane.header.y + 5.0,
+                w: bw,
+                h: 18.0,
+            };
+            self.draw_list.rounded_rect(br, 5.0, bg);
+            let tw = self.atlas.measure_text(&count_lbl, true, true, FONT_SM);
+            self.draw_list.ui_text(
+                &mut self.atlas,
+                br.x + ((br.w - tw) * 0.5).max(4.0),
+                br.y + 1.5,
+                br.x + br.w,
+                &count_lbl,
+                fg,
+                true,
+                FONT_SM,
+            );
+            title_x = br.x + br.w + 6.0;
+            group_members
+                .iter()
+                .filter_map(|&mid| self.fleet.session(mid).map(|s| s.host.alias.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            alias
+        };
+        if !is_merged
+            && matches!(
+                conn_state,
+                ConnectionState::Connecting
+                    | ConnectionState::WaitingForInput
+                    | ConnectionState::Disconnected(_)
+            )
+        {
             title.push_str(&format!(" · {}", conn_state.label()));
         }
         let mut title_col = if is_focused {
@@ -1089,9 +1242,9 @@ impl FleetApp {
         }
         self.draw_list.text_ellipsis(
             &mut self.atlas,
-            dot_x + 11.0,
+            title_x,
             pane.header.y + 6.0,
-            (right_badge_x - 2.0).max(dot_x + 26.0),
+            (right_badge_x - 2.0).max(title_x + 16.0),
             &title,
             title_col,
             is_focused,
@@ -1989,7 +2142,7 @@ impl FleetApp {
                 (
                     "View & sessions",
                     &[
-                        ("Alt+1 / Alt+2", "Grid / Focus + Filmstrip"),
+                        ("Alt+1 / 2 / 3", "Grid / Focus / Merge equal"),
                         ("Ctrl+Shift+Enter", "Zoom pane (or dbl-click header)"),
                         ("Ctrl+PgUp/PgDn", "Previous / next grid page"),
                         ("Ctrl+Shift+R", "Reconnect disconnected hosts"),

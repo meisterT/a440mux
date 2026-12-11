@@ -217,35 +217,24 @@ pub struct ViewportDiff {
     pub any_tie_fallback: bool,
 }
 
-/// Compare visible terminal rows across panes using per-row majority baseline (with focused-pane
-/// tie fallback) and word-level LCS token diffs.
-pub fn compute_viewport_diff(
-    panes: &[PaneLines<'_>],
-    focused: Option<SessionId>,
+/// An equivalence class of sessions whose normalized viewport output is identical.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneGroup {
+    /// Representative session rendered in the merged pane (focused member if present, else first).
+    pub representative: SessionId,
+    /// All sessions in this group, in original fleet order.
+    pub members: Vec<SessionId>,
+}
+
+/// Pre-normalize each pane's visible lines once. If a pane's alias/hostname appears literally on
+/// the same row in another pane with a different alias/hostname (e.g. `grep node-01 /etc/hosts`),
+/// treat it as shared content rather than host-specific noise.
+fn normalize_pane_lines<'a>(
+    panes: &'a [PaneLines<'a>],
     normalize: bool,
-) -> ViewportDiff {
-    if panes.len() <= 1 {
-        return ViewportDiff {
-            per_pane: panes
-                .iter()
-                .map(|_| PaneDiff {
-                    diff_row_count: 0,
-                    row_spans: Vec::new(),
-                })
-                .collect(),
-            ..Default::default()
-        };
-    }
-
+) -> Vec<Vec<(&'a str, String)>> {
     let max_r = panes.iter().map(|p| p.lines.len()).max().unwrap_or(0);
-    let mut any_tie_fallback = false;
-    // Each row baseline: Option<(base_norm, base_raw, has_majority)>
-    let mut baselines: Vec<Option<(String, String, bool)>> = Vec::with_capacity(max_r);
-
-    // Pre-normalize each pane's lines once. If a pane's alias/hostname appears literally on the
-    // same row in another pane with a different alias/hostname (e.g. `grep node-01 /etc/hosts`),
-    // treat it as shared content rather than host-specific noise so node-01 isn't flagged.
-    let mut norm_panes: Vec<Vec<(&str, String)>> = panes
+    let mut norm_panes: Vec<Vec<(&'a str, String)>> = panes
         .iter()
         .map(|p| Vec::with_capacity(p.lines.len()))
         .collect();
@@ -286,6 +275,78 @@ pub fn compute_viewport_diff(
             norm_panes[p_idx].push((trimmed, norm));
         }
     }
+    norm_panes
+}
+
+/// Group sessions with identical normalized viewport output into equivalence classes for Merge view.
+/// Groups are ordered largest-first (ties broken by earliest fleet order).
+pub fn group_identical_panes(
+    panes: &[PaneLines<'_>],
+    focused: Option<SessionId>,
+    normalize: bool,
+) -> Vec<PaneGroup> {
+    if panes.is_empty() {
+        return Vec::new();
+    }
+    let norm_panes = normalize_pane_lines(panes, normalize);
+    let mut sig_to_group: HashMap<Vec<&str>, usize> = HashMap::new();
+    let mut groups: Vec<(usize, Vec<SessionId>)> = Vec::new();
+
+    for (p_idx, p) in panes.iter().enumerate() {
+        let mut sig: Vec<&str> = norm_panes[p_idx].iter().map(|(_, n)| n.as_str()).collect();
+        while sig.last().is_some_and(|l| l.is_empty()) {
+            sig.pop();
+        }
+        if let Some(&g_idx) = sig_to_group.get(&sig) {
+            groups[g_idx].1.push(p.session_id);
+        } else {
+            let g_idx = groups.len();
+            sig_to_group.insert(sig, g_idx);
+            groups.push((p_idx, vec![p.session_id]));
+        }
+    }
+
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+
+    groups
+        .into_iter()
+        .map(|(_, members)| {
+            let representative = focused
+                .filter(|f| members.contains(f))
+                .unwrap_or(members[0]);
+            PaneGroup {
+                representative,
+                members,
+            }
+        })
+        .collect()
+}
+
+/// Compare visible terminal rows across panes using per-row majority baseline (with focused-pane
+/// tie fallback) and word-level LCS token diffs.
+pub fn compute_viewport_diff(
+    panes: &[PaneLines<'_>],
+    focused: Option<SessionId>,
+    normalize: bool,
+) -> ViewportDiff {
+    if panes.len() <= 1 {
+        return ViewportDiff {
+            per_pane: panes
+                .iter()
+                .map(|_| PaneDiff {
+                    diff_row_count: 0,
+                    row_spans: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+    }
+
+    let max_r = panes.iter().map(|p| p.lines.len()).max().unwrap_or(0);
+    let mut any_tie_fallback = false;
+    // Each row baseline: Option<(base_norm, base_raw, has_majority)>
+    let mut baselines: Vec<Option<(String, String, bool)>> = Vec::with_capacity(max_r);
+    let norm_panes = normalize_pane_lines(panes, normalize);
 
     for r_idx in 0..max_r {
         let mut counts: HashMap<&str, (usize, &str)> = HashMap::new();
@@ -500,5 +561,59 @@ mod tests {
         ];
         let fleet10_diff = compute_viewport_diff(&fleet10, Some(SessionId(0)), true);
         assert!(!fleet10_diff.any_diff_rows);
+    }
+
+    #[test]
+    fn groups_identical_panes_largest_first_and_respects_focused_rep() {
+        let make = |idx: usize, dimms: usize| {
+            let mut lines = vec![format!("domjudge@domjudge-judgehost{idx}:~$ dmidecode")];
+            for _ in 0..dimms {
+                lines.push("    Speed: 2666 MT/s".into());
+            }
+            lines.push(format!("domjudge@domjudge-judgehost{idx}:~$ "));
+            PaneLines {
+                session_id: SessionId(idx - 1),
+                alias: Box::leak(format!("seerc-judgehost{idx}").into_boxed_str()),
+                hostname: "10.0.0.1",
+                lines,
+            }
+        };
+        let panes = vec![
+            make(1, 3),
+            make(2, 2),
+            make(3, 4),
+            make(4, 4),
+            make(5, 3),
+            make(6, 2),
+            make(7, 4),
+        ];
+        // Focused on judgehost4 (SessionId(3)) -> should be representative of the 4-DIMM group.
+        let groups = group_identical_panes(&panes, Some(SessionId(3)), true);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            groups[0],
+            PaneGroup {
+                representative: SessionId(3),
+                members: vec![SessionId(2), SessionId(3), SessionId(6)],
+            }
+        );
+        assert_eq!(
+            groups[1],
+            PaneGroup {
+                representative: SessionId(0),
+                members: vec![SessionId(0), SessionId(4)],
+            }
+        );
+        assert_eq!(
+            groups[2],
+            PaneGroup {
+                representative: SessionId(1),
+                members: vec![SessionId(1), SessionId(5)],
+            }
+        );
+
+        // Without normalization, prompts differ so all 7 stay separate.
+        let raw_groups = group_identical_panes(&panes, None, false);
+        assert_eq!(raw_groups.len(), 7);
     }
 }

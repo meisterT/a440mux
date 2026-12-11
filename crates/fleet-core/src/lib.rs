@@ -11,8 +11,8 @@ use fleet_vt::{CommandPhase, RenderSnapshot, Terminal};
 use thiserror::Error;
 
 pub use diff::{
-    PaneDiff, PaneLines, ViewportDiff, compute_viewport_diff, diff_token_columns,
-    normalize_host_noise, normalize_output, row_to_string,
+    PaneDiff, PaneGroup, PaneLines, ViewportDiff, compute_viewport_diff, diff_token_columns,
+    group_identical_panes, normalize_host_noise, normalize_output, row_to_string,
 };
 pub use launcher::{LauncherAction, LauncherItem, fuzzy_score, glob_match, query_launcher};
 
@@ -68,6 +68,7 @@ pub enum BroadcastScope {
 pub enum ViewMode {
     Grid,
     FocusFilmstrip,
+    Merge,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

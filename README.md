@@ -31,7 +31,8 @@ highlights the misbehaving hosts so you can isolate and fix them.
 - Clicking `Outliers`, `Fail`, `Disc`, or `Auth` in the top bar targets those
   hosts.
 - Supports paginated grids (5×5 by default), a Focus + Filmstrip layout for
-  larger groups of hosts and scrollback search across all panes.
+  larger groups of hosts, a Merge view that collapses hosts with identical
+  normalized output into one pane, and scrollback search across all panes.
 - Takes hosts from CLI arguments (`~/.ssh/config` aliases or
   `[user@]host[:port]`), Ansible INI inventories (`--ansible`, combinable with
   extra CLI hosts), or local shells (`--local N`, the default when run with no
@@ -98,8 +99,8 @@ the app to view this list.
 | :--- | :--- |
 | `Ctrl+Shift+K` | Launcher (jump to host, `@tag`, glob `web-0[1-9]`, `connect <host>`) |
 | `Ctrl+Shift+B` | Cycle broadcast scope (`All` / `Single` / `Subset`) |
-| `Ctrl+Click` | Toggle a pane in `Subset` scope |
-| `Alt+1` / `Alt+2` | Grid / Focus + Filmstrip view |
+| `Ctrl+Click` | Toggle a pane (or merged group) in `Subset` scope |
+| `Alt+1` / `2` / `3` | Grid / Focus + Filmstrip / Merge identical view |
 | `Alt+Arrows` | Move focus between panes |
 | `Ctrl+Shift+Enter` | Zoom focused pane (or double-click its header) |
 | `Ctrl+PgUp` / `PgDn` | Previous / next grid page (when paginated) |

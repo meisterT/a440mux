@@ -166,6 +166,8 @@ pub struct FleetApp {
     pub(crate) launcher_row_hits: Vec<(Rect, LauncherAction)>,
     pub(crate) visible_outlier_ids: BTreeSet<SessionId>,
     pub(crate) pane_diff_counts: HashMap<SessionId, usize>,
+    pub(crate) merged_groups: HashMap<SessionId, Vec<SessionId>>,
+    pub(crate) merged_group_order: Vec<SessionId>,
     pub(crate) filmstrip_scroll: usize,
     pub(crate) last_filmstrip_focused: Option<SessionId>,
     last_cursor_icon: CursorIcon,
@@ -269,6 +271,8 @@ impl FleetApp {
             launcher_row_hits: Vec::new(),
             visible_outlier_ids: BTreeSet::new(),
             pane_diff_counts: HashMap::new(),
+            merged_groups: HashMap::new(),
+            merged_group_order: Vec::new(),
             filmstrip_scroll: 0,
             last_filmstrip_focused: None,
             last_cursor_icon: CursorIcon::Default,
@@ -428,16 +432,52 @@ impl FleetApp {
         let Some(fid) = self.fleet.focused else {
             return;
         };
+        if self.fleet.view_mode == ViewMode::Merge && !self.merged_group_order.is_empty() {
+            if let Some(pos) = self.merged_group_order.iter().position(|&rep| {
+                rep == fid
+                    || self
+                        .merged_groups
+                        .get(&rep)
+                        .is_some_and(|m| m.contains(&fid))
+            }) {
+                self.grid_page = pos / self.per_page();
+            }
+            return;
+        }
         if let Some(pos) = self.fleet.sessions.iter().position(|s| s.id == fid) {
             self.grid_page = pos / self.per_page();
         }
     }
 
     fn sync_focused_to_page(&mut self) {
-        if self.fleet.view_mode != ViewMode::Grid || self.fleet.sessions.is_empty() {
+        if !matches!(self.fleet.view_mode, ViewMode::Grid | ViewMode::Merge)
+            || self.fleet.sessions.is_empty()
+        {
             return;
         }
         let per_page = self.per_page();
+        if self.fleet.view_mode == ViewMode::Merge && !self.merged_group_order.is_empty() {
+            let total_pages = self.merged_group_order.len().div_ceil(per_page).max(1);
+            self.grid_page = self.grid_page.min(total_pages - 1);
+            let start = self.grid_page * per_page;
+            let end = (start + per_page).min(self.merged_group_order.len());
+            let visible = &self.merged_group_order[start..end];
+            if let Some(fid) = self.fleet.focused
+                && visible.iter().any(|&rep| {
+                    rep == fid
+                        || self
+                            .merged_groups
+                            .get(&rep)
+                            .is_some_and(|m| m.contains(&fid))
+                })
+            {
+                return;
+            }
+            if let Some(&first) = visible.first() {
+                self.fleet.focused = Some(first);
+            }
+            return;
+        }
         let total_pages = self.fleet.sessions.len().div_ceil(per_page).max(1);
         self.grid_page = self.grid_page.min(total_pages - 1);
         let start = self.grid_page * per_page;
@@ -450,6 +490,33 @@ impl FleetApp {
         }
         if let Some(first) = visible.first() {
             self.fleet.focused = Some(first.id);
+        }
+    }
+
+    fn toggle_subset_group(&mut self, members: &[SessionId]) {
+        match &mut self.fleet.scope {
+            BroadcastScope::Subset(set) => {
+                let all_present = members.iter().all(|id| set.contains(id));
+                if all_present {
+                    for id in members {
+                        set.remove(id);
+                    }
+                    if set.is_empty() {
+                        self.fleet.scope = BroadcastScope::Single;
+                    }
+                } else {
+                    for &id in members {
+                        set.insert(id);
+                    }
+                }
+            }
+            _ => {
+                let set: BTreeSet<SessionId> = members.iter().copied().collect();
+                if let Some(&first) = members.first() {
+                    self.fleet.focused = Some(first);
+                }
+                self.fleet.scope = BroadcastScope::Subset(set);
+            }
         }
     }
 
@@ -780,6 +847,14 @@ impl FleetApp {
                     }
                     return;
                 }
+                Key::Character(c) if c == "3" => {
+                    if !repeat {
+                        self.fleet.view_mode = ViewMode::Merge;
+                        self.fleet.zoomed = None;
+                        self.grid_page = 0;
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
@@ -857,9 +932,14 @@ impl FleetApp {
             }
         }
 
-        let multi_page_grid = self.fleet.view_mode == ViewMode::Grid
+        let page_item_count = if self.fleet.view_mode == ViewMode::Merge {
+            self.merged_group_order.len()
+        } else {
+            self.fleet.sessions.len()
+        };
+        let multi_page_grid = matches!(self.fleet.view_mode, ViewMode::Grid | ViewMode::Merge)
             && self.fleet.zoomed.is_none()
-            && self.fleet.sessions.len() > self.per_page();
+            && page_item_count > self.per_page();
 
         match key {
             Key::Character(c) if c == "=" || c == "+" => {
@@ -975,6 +1055,11 @@ impl FleetApp {
             Key::Character(c) if c == "@" || c == "2" => {
                 self.fleet.view_mode = ViewMode::FocusFilmstrip;
                 self.fleet.zoomed = None;
+            }
+            Key::Character(c) if c == "#" || c == "3" => {
+                self.fleet.view_mode = ViewMode::Merge;
+                self.fleet.zoomed = None;
+                self.grid_page = 0;
             }
             Key::Named(NamedKey::Enter) => {
                 self.fleet.toggle_zoom();
@@ -1449,6 +1534,8 @@ impl FleetApp {
                         self.fleet.zoomed = None;
                         if v == ViewMode::Grid {
                             self.sync_page_to_focused();
+                        } else if v == ViewMode::Merge {
+                            self.grid_page = 0;
                         }
                     }
                     HudAction::Filter(f) => self.apply_filter_with_toast(f),
@@ -1496,7 +1583,13 @@ impl FleetApp {
             {
                 let id = s.id;
                 if self.modifiers.control_key() {
-                    self.fleet.toggle_subset_member(id);
+                    if let Some(members) = self.merged_groups.get(&id).cloned()
+                        && members.len() > 1
+                    {
+                        self.toggle_subset_group(&members);
+                    } else {
+                        self.fleet.toggle_subset_member(id);
+                    }
                 } else {
                     self.fleet.focused = Some(id);
                 }
@@ -1509,7 +1602,13 @@ impl FleetApp {
             if pane.outer.contains(mx, my) {
                 let id = pane.session_id;
                 if self.modifiers.control_key() {
-                    self.fleet.toggle_subset_member(id);
+                    if let Some(members) = self.merged_groups.get(&id).cloned()
+                        && members.len() > 1
+                    {
+                        self.toggle_subset_group(&members);
+                    } else {
+                        self.fleet.toggle_subset_member(id);
+                    }
                 } else {
                     self.fleet.focused = Some(id);
                     if pane.header.contains(mx, my) {

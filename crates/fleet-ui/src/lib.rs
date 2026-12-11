@@ -170,6 +170,8 @@ pub struct FleetApp {
     pub(crate) merged_group_order: Vec<SessionId>,
     pub(crate) merge_dirty: bool,
     pub(crate) merge_last_rebuilt: Instant,
+    pub(crate) last_merge_sig: (u64, Option<SessionId>, bool),
+    pub(crate) sync_page_after_merge: bool,
     pub(crate) filmstrip_scroll: usize,
     pub(crate) last_filmstrip_focused: Option<SessionId>,
     last_cursor_icon: CursorIcon,
@@ -277,6 +279,8 @@ impl FleetApp {
             merged_group_order: Vec::new(),
             merge_dirty: true,
             merge_last_rebuilt: Instant::now(),
+            last_merge_sig: (0, None, false),
+            sync_page_after_merge: false,
             filmstrip_scroll: 0,
             last_filmstrip_focused: None,
             last_cursor_icon: CursorIcon::Default,
@@ -502,6 +506,19 @@ impl FleetApp {
         }
     }
 
+    fn set_view_mode(&mut self, mode: ViewMode) {
+        self.fleet.view_mode = mode;
+        self.fleet.zoomed = None;
+        match mode {
+            ViewMode::Grid => self.sync_page_to_focused(),
+            ViewMode::FocusFilmstrip => {}
+            ViewMode::Merge => {
+                self.grid_page = 0;
+                self.merge_dirty = true;
+            }
+        }
+    }
+
     fn toggle_subset_group(&mut self, members: &[SessionId]) {
         match &mut self.fleet.scope {
             BroadcastScope::Subset(set) => {
@@ -521,7 +538,9 @@ impl FleetApp {
             }
             _ => {
                 let set: BTreeSet<SessionId> = members.iter().copied().collect();
-                if let Some(&first) = members.first() {
+                if self.fleet.focused.is_none_or(|f| !members.contains(&f))
+                    && let Some(&first) = members.first()
+                {
                     self.fleet.focused = Some(first);
                 }
                 self.fleet.scope = BroadcastScope::Subset(set);
@@ -535,6 +554,9 @@ impl FleetApp {
             self.fleet.zoomed = Some(id);
         }
         self.sync_page_to_focused();
+        if self.fleet.view_mode == ViewMode::Merge {
+            self.sync_page_after_merge = true;
+        }
     }
 
     fn reconnect_disconnected_targets(&mut self) {
@@ -571,6 +593,9 @@ impl FleetApp {
             self.fleet.zoomed = None;
             self.fleet.scope = BroadcastScope::Subset(matched);
             self.sync_page_to_focused();
+            if self.fleet.view_mode == ViewMode::Merge {
+                self.sync_page_after_merge = true;
+            }
             self.show_toast(format!("Targeted {count} outlier host(s)"));
             return;
         }
@@ -843,25 +868,19 @@ impl FleetApp {
                 }
                 Key::Character(c) if c == "1" => {
                     if !repeat {
-                        self.fleet.view_mode = ViewMode::Grid;
-                        self.fleet.zoomed = None;
-                        self.sync_page_to_focused();
+                        self.set_view_mode(ViewMode::Grid);
                     }
                     return;
                 }
                 Key::Character(c) if c == "2" => {
                     if !repeat {
-                        self.fleet.view_mode = ViewMode::FocusFilmstrip;
-                        self.fleet.zoomed = None;
+                        self.set_view_mode(ViewMode::FocusFilmstrip);
                     }
                     return;
                 }
                 Key::Character(c) if c == "3" => {
                     if !repeat {
-                        self.fleet.view_mode = ViewMode::Merge;
-                        self.fleet.zoomed = None;
-                        self.grid_page = 0;
-                        self.merge_dirty = true;
+                        self.set_view_mode(ViewMode::Merge);
                     }
                     return;
                 }
@@ -982,38 +1001,61 @@ impl FleetApp {
         if !shift {
             return false;
         }
-        let is_bound_ctrl_shift = matches!(
-            key,
-            Key::Named(NamedKey::Enter)
-                | Key::Character(_)
-                    if matches!(key, Key::Named(NamedKey::Enter))
-                        || matches!(
-                            key,
-                            Key::Character(c)
-                                if matches!(
-                                    c.to_ascii_lowercase().as_str(),
-                                    "?" | "/" | "k" | "b" | "f" | "t" | "d" | "n" | "r" | "w" | "q" | "c" | "v" | "!" | "1" | "@" | "2"
-                                )
-                        )
-        );
-        if !is_bound_ctrl_shift {
-            return false;
+        enum CtrlShiftCmd {
+            Help,
+            Launcher,
+            CycleScope,
+            Search,
+            Theme,
+            InlineDiff,
+            NormalizeDiff,
+            Reconnect,
+            ClosePane,
+            Quit,
+            Copy,
+            Paste,
+            View(ViewMode),
+            ToggleZoom,
         }
+        let cmd = match key {
+            Key::Character(c) if c == "?" || c == "/" => Some(CtrlShiftCmd::Help),
+            Key::Character(c) if c.eq_ignore_ascii_case("k") => Some(CtrlShiftCmd::Launcher),
+            Key::Character(c) if c.eq_ignore_ascii_case("b") => Some(CtrlShiftCmd::CycleScope),
+            Key::Character(c) if c.eq_ignore_ascii_case("f") => Some(CtrlShiftCmd::Search),
+            Key::Character(c) if c.eq_ignore_ascii_case("t") => Some(CtrlShiftCmd::Theme),
+            Key::Character(c) if c.eq_ignore_ascii_case("d") => Some(CtrlShiftCmd::InlineDiff),
+            Key::Character(c) if c.eq_ignore_ascii_case("n") => Some(CtrlShiftCmd::NormalizeDiff),
+            Key::Character(c) if c.eq_ignore_ascii_case("r") => Some(CtrlShiftCmd::Reconnect),
+            Key::Character(c) if c.eq_ignore_ascii_case("w") => Some(CtrlShiftCmd::ClosePane),
+            Key::Character(c) if c.eq_ignore_ascii_case("q") => Some(CtrlShiftCmd::Quit),
+            Key::Character(c) if c.eq_ignore_ascii_case("c") => Some(CtrlShiftCmd::Copy),
+            Key::Character(c) if c.eq_ignore_ascii_case("v") => Some(CtrlShiftCmd::Paste),
+            Key::Character(c) if c == "!" || c == "1" => Some(CtrlShiftCmd::View(ViewMode::Grid)),
+            Key::Character(c) if c == "@" || c == "2" => {
+                Some(CtrlShiftCmd::View(ViewMode::FocusFilmstrip))
+            }
+            Key::Character(c) if c == "#" || c == "3" => Some(CtrlShiftCmd::View(ViewMode::Merge)),
+            Key::Named(NamedKey::Enter) => Some(CtrlShiftCmd::ToggleZoom),
+            _ => None,
+        };
+        let Some(cmd) = cmd else {
+            return false;
+        };
         if repeat {
             // Swallow held repeats on bound Ctrl+Shift shortcuts so holding Ctrl+Shift+W/Q/T never cascades
             return true;
         }
 
-        match key {
-            Key::Character(c) if c == "?" || c == "/" => self.show_help = !self.show_help,
-            Key::Character(c) if c.eq_ignore_ascii_case("k") => {
+        match cmd {
+            CtrlShiftCmd::Help => self.show_help = !self.show_help,
+            CtrlShiftCmd::Launcher => {
                 self.launcher_input.clear();
                 self.launcher_selected = 0;
                 self.launcher_scroll = 0;
                 self.input_focus = InputFocus::Launcher;
             }
-            Key::Character(c) if c.eq_ignore_ascii_case("b") => self.fleet.cycle_broadcast_scope(),
-            Key::Character(c) if c.eq_ignore_ascii_case("f") => {
+            CtrlShiftCmd::CycleScope => self.fleet.cycle_broadcast_scope(),
+            CtrlShiftCmd::Search => {
                 self.input_focus = if self.input_focus == InputFocus::SearchBar {
                     InputFocus::Terminal
                 } else {
@@ -1022,14 +1064,12 @@ impl FleetApp {
                     InputFocus::SearchBar
                 };
             }
-            Key::Character(c) if c.eq_ignore_ascii_case("t") => self.toggle_theme(),
-            Key::Character(c) if c.eq_ignore_ascii_case("d") => self.toggle_inline_diff(),
-            Key::Character(c) if c.eq_ignore_ascii_case("n") => self.toggle_normalize_diff(),
-            Key::Character(c) if c.eq_ignore_ascii_case("r") => {
-                self.reconnect_disconnected_targets()
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("w") => self.close_focused_pane(),
-            Key::Character(c) if c.eq_ignore_ascii_case("q") => {
+            CtrlShiftCmd::Theme => self.toggle_theme(),
+            CtrlShiftCmd::InlineDiff => self.toggle_inline_diff(),
+            CtrlShiftCmd::NormalizeDiff => self.toggle_normalize_diff(),
+            CtrlShiftCmd::Reconnect => self.reconnect_disconnected_targets(),
+            CtrlShiftCmd::ClosePane => self.close_focused_pane(),
+            CtrlShiftCmd::Quit => {
                 if self.fleet.sessions.is_empty()
                     || self
                         .quit_confirm_at
@@ -1045,8 +1085,8 @@ impl FleetApp {
                     ));
                 }
             }
-            Key::Character(c) if c.eq_ignore_ascii_case("c") => self.copy_selection_or_pane(),
-            Key::Character(c) if c.eq_ignore_ascii_case("v") => {
+            CtrlShiftCmd::Copy => self.copy_selection_or_pane(),
+            CtrlShiftCmd::Paste => {
                 if self.input_focus == InputFocus::Terminal {
                     let targets = self.fleet.target_session_ids();
                     self.paste_clipboard_to_targets(&targets, false);
@@ -1057,28 +1097,16 @@ impl FleetApp {
                     self.rebuild_search_hits(true);
                 }
             }
-            Key::Character(c) if c == "!" || c == "1" => {
-                self.fleet.view_mode = ViewMode::Grid;
-                self.fleet.zoomed = None;
-                self.sync_page_to_focused();
-            }
-            Key::Character(c) if c == "@" || c == "2" => {
-                self.fleet.view_mode = ViewMode::FocusFilmstrip;
-                self.fleet.zoomed = None;
-            }
-            Key::Character(c) if c == "#" || c == "3" => {
-                self.fleet.view_mode = ViewMode::Merge;
-                self.fleet.zoomed = None;
-                self.grid_page = 0;
-                self.merge_dirty = true;
-            }
-            Key::Named(NamedKey::Enter) => {
+            CtrlShiftCmd::View(mode) => self.set_view_mode(mode),
+            CtrlShiftCmd::ToggleZoom => {
                 self.fleet.toggle_zoom();
                 if self.fleet.zoomed.is_none() {
                     self.sync_page_to_focused();
+                    if self.fleet.view_mode == ViewMode::Merge {
+                        self.sync_page_after_merge = true;
+                    }
                 }
             }
-            _ => return false,
         }
         true
     }
@@ -1090,6 +1118,10 @@ impl FleetApp {
 
     fn copy_selection_or_pane(&mut self) {
         if let Some(sel) = self.selection
+            && self
+                .last_layout
+                .as_ref()
+                .is_some_and(|l| l.panes.iter().any(|p| p.session_id == sel.session_id))
             && let Some(selected_text) = self.extract_selection_text(sel)
         {
             self.write_clipboard(selected_text, "Copied selection to clipboard");
@@ -1201,7 +1233,13 @@ impl FleetApp {
             return;
         }
 
-        let Some(cur_pane) = layout.panes.iter().find(|p| p.session_id == cur_id) else {
+        let Some(cur_pane) = layout.panes.iter().find(|p| {
+            p.session_id == cur_id
+                || self
+                    .merged_groups
+                    .get(&p.session_id)
+                    .is_some_and(|m| m.contains(&cur_id))
+        }) else {
             return;
         };
         let cx = cur_pane.outer.x + cur_pane.outer.w * 0.5;
@@ -1209,7 +1247,7 @@ impl FleetApp {
 
         let mut best: Option<(SessionId, f32)> = None;
         for pane in &layout.panes {
-            if pane.session_id == cur_id {
+            if pane.session_id == cur_pane.session_id {
                 continue;
             }
             let vx = (pane.outer.x + pane.outer.w * 0.5) - cx;
@@ -1540,22 +1578,16 @@ impl FleetApp {
         for btn in self.hud_buttons.clone() {
             if btn.rect.contains(mx, my) {
                 match btn.action {
-                    HudAction::SetView(v) => {
-                        self.fleet.view_mode = v;
-                        self.fleet.zoomed = None;
-                        if v == ViewMode::Grid {
-                            self.sync_page_to_focused();
-                        } else if v == ViewMode::Merge {
-                            self.grid_page = 0;
-                            self.merge_dirty = true;
-                        }
-                    }
+                    HudAction::SetView(v) => self.set_view_mode(v),
                     HudAction::Filter(f) => self.apply_filter_with_toast(f),
                     HudAction::ToggleInlineDiff => self.toggle_inline_diff(),
                     HudAction::CycleScope => self.fleet.cycle_broadcast_scope(),
                     HudAction::Unzoom => {
                         self.fleet.zoomed = None;
                         self.sync_page_to_focused();
+                        if self.fleet.view_mode == ViewMode::Merge {
+                            self.sync_page_after_merge = true;
+                        }
                     }
                     HudAction::PrevPage => {
                         self.grid_page = self.grid_page.saturating_sub(1);
@@ -1595,13 +1627,7 @@ impl FleetApp {
             {
                 let id = s.id;
                 if self.modifiers.control_key() {
-                    if let Some(members) = self.merged_groups.get(&id).cloned()
-                        && members.len() > 1
-                    {
-                        self.toggle_subset_group(&members);
-                    } else {
-                        self.fleet.toggle_subset_member(id);
-                    }
+                    self.fleet.toggle_subset_member(id);
                 } else {
                     self.fleet.focused = Some(id);
                 }
@@ -1632,6 +1658,9 @@ impl FleetApp {
                             self.fleet.toggle_zoom();
                             if self.fleet.zoomed.is_none() {
                                 self.sync_page_to_focused();
+                                if self.fleet.view_mode == ViewMode::Merge {
+                                    self.sync_page_after_merge = true;
+                                }
                             }
                             self.last_click = None;
                             return;
@@ -1896,6 +1925,10 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                             .unwrap()
                             .terminal
                             .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
+                        if self.fleet.view_mode == ViewMode::Merge {
+                            self.merge_dirty = true;
+                            self.sync_page_after_merge = true;
+                        }
                     }
                 }
                 self.request_redraw();
@@ -1908,7 +1941,7 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                         NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::Super
                     )
                 );
-                let is_quit_chord = self.modifiers.control_key()
+                let is_quit_chord = (self.modifiers.control_key() || self.modifiers.super_key())
                     && self.modifiers.shift_key()
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("q"));
                 if !is_quit_chord && !is_modifier_key {
@@ -1928,10 +1961,17 @@ impl ApplicationHandler<UserEvent> for FleetApp {
             }
             WindowEvent::RedrawRequested => {
                 self.needs_redraw = false;
+                if self.window.as_ref().is_some_and(|w| {
+                    let s = w.inner_size();
+                    s.width == 0 || s.height == 0
+                }) {
+                    return;
+                }
                 self.poll_background();
                 self.build_frame();
                 if self.atlas.take_evicted() {
                     self.build_frame();
+                    let _ = self.atlas.take_evicted();
                 }
                 let clear = self.theme.clear_rgba;
                 if let Some(renderer) = &mut self.renderer {
@@ -1940,9 +1980,11 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                             if let Some(win) = &self.window {
                                 let phys = win.inner_size();
-                                renderer.resize(phys.width, phys.height);
+                                if phys.width > 0 && phys.height > 0 {
+                                    renderer.resize(phys.width, phys.height);
+                                    self.request_redraw();
+                                }
                             }
-                            self.request_redraw();
                         }
                         Err(wgpu::SurfaceError::OutOfMemory) => event_loop.exit(),
                         Err(_) => {}

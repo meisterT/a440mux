@@ -225,6 +225,9 @@ impl GlyphAtlas {
                 return None;
             }
 
+            if w + 2 > ATLAS_SIZE || h + 2 > ATLAS_SIZE {
+                return None;
+            }
             if self.cursor_x + w + 1 >= ATLAS_SIZE {
                 self.cursor_x = 1;
                 self.cursor_y += self.shelf_height + 1;

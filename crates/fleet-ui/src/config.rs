@@ -48,12 +48,7 @@ impl AppConfig {
     pub fn load_default() -> Self {
         let path = Self::default_path();
         match Self::load_from(&path) {
-            Ok(mut cfg) => {
-                if !cfg.font_size.is_finite() {
-                    cfg.font_size = Self::default().font_size;
-                }
-                cfg
-            }
+            Ok(cfg) => cfg,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => {
                 tracing::warn!(
@@ -82,12 +77,20 @@ impl AppConfig {
         if self.load_failed {
             return Ok(());
         }
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         let text =
             toml::to_string_pretty(self).map_err(|e| std::io::Error::other(e.to_string()))?;
-        fs::write(path, text)
+        let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+        fs::write(&tmp, text)?;
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(())
     }
 }
 

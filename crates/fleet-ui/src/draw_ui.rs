@@ -86,10 +86,30 @@ impl FleetApp {
         let ids: Vec<SessionId> = self.fleet.sessions.iter().map(|s| s.id).collect();
         let show_bottom_bar = self.input_focus == InputFocus::SearchBar;
 
+        // Cap Merge layout at 2×2 per page to match its stable 2×2 PTY dimensions so >4 groups
+        // paginate cleanly instead of clipping the prompt at the bottom of smaller cells.
+        let (layout_cols, layout_rows) = if self.fleet.view_mode == ViewMode::Merge {
+            (eff_cols.clamp(1, 2), eff_rows.clamp(1, 2))
+        } else {
+            (eff_cols, eff_rows)
+        };
+
+        // In Merge view (when not zoomed), resize all PTYs to the stable 2×2 cell geometry *before*
+        // grouping so equivalence classes compare the actual 2×2 viewport and merging/splitting
+        // never triggers SIGWINCH reflow storms.
+        let mut any_resized = false;
+        if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
+            let (mw, mh) = grid_cell_content_size(w, h, layout_cols, layout_rows, show_bottom_bar);
+            if self.resize_sessions_to(&ids, mw, mh, cw, ch) {
+                any_resized = true;
+                self.merge_dirty = true;
+            }
+        }
+
         // In Merge view, group all connected, non-scrolled sessions with identical normalized output
         // into equivalence classes (largest cluster first), keeping disconnected/scrolled hosts standalone.
         // Debounce merging while hosts are actively streaming (<300ms since last byte), but always
-        // rebuild immediately if a merged member disconnects/scrolls back, and at least every 1s so
+        // rebuild immediately if a merged member disconnects/scrolls back, and at least every 2.5s so
         // a single chatty host (`tail -f` / `btop`) can never freeze grouping or hide outliers.
         let mut pre_snaps: HashMap<SessionId, RenderSnapshot> = HashMap::new();
         let display_ids: Vec<SessionId> =
@@ -111,18 +131,23 @@ impl FleetApp {
                             })
                         })
                 });
-                let any_recent_output =
-                    self.fleet.sessions.iter().any(|s| {
+                let merge_sig = (
+                    self.fleet.output_version(),
+                    self.fleet.focused,
+                    self.fleet.normalize_diff,
+                );
+                let data_changed = merge_sig != self.last_merge_sig;
+                let any_recent_output = data_changed
+                    && self.fleet.sessions.iter().any(|s| {
                         s.last_output_at().elapsed() < std::time::Duration::from_millis(300)
                     });
-                let max_debounce_elapsed =
-                    self.merge_last_rebuilt.elapsed() >= std::time::Duration::from_millis(2500);
+                let max_debounce_elapsed = data_changed
+                    && self.merge_last_rebuilt.elapsed() >= std::time::Duration::from_millis(2500);
 
                 if self.merge_dirty
                     || membership_changed
                     || any_merged_member_invalid
-                    || !any_recent_output
-                    || max_debounce_elapsed
+                    || (data_changed && (!any_recent_output || max_debounce_elapsed))
                 {
                     self.merged_groups.clear();
                     self.merged_group_order.clear();
@@ -169,6 +194,10 @@ impl FleetApp {
                     self.merged_group_order = reps;
                     self.merge_dirty = false;
                     self.merge_last_rebuilt = std::time::Instant::now();
+                    self.last_merge_sig = merge_sig;
+                    if std::mem::take(&mut self.sync_page_after_merge) {
+                        self.sync_page_to_focused();
+                    }
                 }
                 self.merged_group_order.clone()
             } else {
@@ -177,13 +206,6 @@ impl FleetApp {
                 ids.clone()
             };
 
-        // Cap Merge layout at 2×2 per page to match its stable 2×2 PTY dimensions so >4 groups
-        // paginate cleanly instead of clipping the prompt at the bottom of smaller cells.
-        let (layout_cols, layout_rows) = if self.fleet.view_mode == ViewMode::Merge {
-            (eff_cols.clamp(1, 2), eff_rows.clamp(1, 2))
-        } else {
-            (eff_cols, eff_rows)
-        };
         let layout = compute_layout(
             w,
             h,
@@ -202,32 +224,27 @@ impl FleetApp {
             self.grid_page = layout.current_page;
         }
 
-        // Sync terminal dimensions synchronously.
-        // In Merge view (when not zoomed), size all PTYs to the stable 2×2 cell geometry so
-        // merging/splitting panes never triggers SIGWINCH reflow storms.
-        let mut any_resized = false;
-        if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
-            let (mw, mh) = grid_cell_content_size(w, h, layout_cols, layout_rows, show_bottom_bar);
-            any_resized |= self.resize_sessions_to(&ids, mw, mh, cw, ch);
-        } else {
-            for pane in &layout.panes {
-                any_resized |= self.resize_sessions_to(
-                    &[pane.session_id],
-                    pane.content.w,
-                    pane.content.h,
-                    cw,
-                    ch,
-                );
+        // Sync terminal dimensions synchronously for non-Merge modes (and zoomed Merge).
+        if !(self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none()) {
+            if self.fleet.zoomed.is_none() {
+                if let Some(primary) = layout.panes.first() {
+                    any_resized |=
+                        self.resize_sessions_to(&ids, primary.content.w, primary.content.h, cw, ch);
+                }
+            } else {
+                for pane in &layout.panes {
+                    any_resized |= self.resize_sessions_to(
+                        &[pane.session_id],
+                        pane.content.w,
+                        pane.content.h,
+                        cw,
+                        ch,
+                    );
+                }
             }
-            if self.fleet.zoomed.is_none()
-                && let Some(primary) = layout.panes.first()
-            {
-                any_resized |=
-                    self.resize_sessions_to(&ids, primary.content.w, primary.content.h, cw, ch);
+            if any_resized {
+                pre_snaps.clear();
             }
-        }
-        if any_resized {
-            pre_snaps.clear();
         }
 
         // Snapshot visible panes once (reusing Merge pre-snapshots when dimensions didn't change)
@@ -1384,11 +1401,15 @@ impl FleetApp {
         let body_left = pane.outer.x + 1.0;
         let body_right = pane.outer.x + pane.outer.w - 1.0;
 
-        // If the majority of edge cells share one uniform non-default bg (e.g. btop/vim), fill the whole body cleanly!
-        let top_bg = snap
-            .rows_data
-            .first()
+        // If the outer corners and mid-row share one uniform non-default bg (e.g. btop/vim),
+        // fill the whole body cleanly without mistaking a top+bottom status bar for a full-screen bg.
+        let top_row = snap.rows_data.first();
+        let top_bg = top_row
             .and_then(|r| r.cells.first())
+            .map(|c| c.bg)
+            .unwrap_or(snap.default_bg);
+        let top_right_bg = top_row
+            .and_then(|r| r.cells.last())
             .map(|c| c.bg)
             .unwrap_or(snap.default_bg);
         let bot_row_idx = snap
@@ -1396,14 +1417,27 @@ impl FleetApp {
             .len()
             .min(((pane.content.h + 2.0) / ch).floor() as usize)
             .saturating_sub(1);
-        let bot_bg = snap
-            .rows_data
-            .get(bot_row_idx)
+        let bot_row = snap.rows_data.get(bot_row_idx);
+        let bot_bg = bot_row
+            .and_then(|r| r.cells.first())
+            .map(|c| c.bg)
+            .unwrap_or(snap.default_bg);
+        let bot_right_bg = bot_row
+            .and_then(|r| r.cells.last())
+            .map(|c| c.bg)
+            .unwrap_or(snap.default_bg);
+        let mid_row = snap.rows_data.get(bot_row_idx / 2);
+        let mid_left_bg = mid_row
             .and_then(|r| r.cells.first())
             .map(|c| c.bg)
             .unwrap_or(snap.default_bg);
 
-        if top_bg != snap.default_bg && top_bg == bot_bg {
+        if top_bg != snap.default_bg
+            && top_bg == top_right_bg
+            && top_bg == bot_bg
+            && top_bg == bot_right_bg
+            && top_bg == mid_left_bg
+        {
             let rgba = top_bg.to_f32_rgba(1.0);
             self.draw_list.rounded_rect(
                 Rect {
@@ -1560,7 +1594,14 @@ impl FleetApp {
             // Collect search match spans (no full-row blue wash; active hit gets distinct amber pill)
             let mut search_spans: Vec<(usize, usize)> = Vec::new();
             let is_current_hit_row = active_search_hit
-                .map(|(sid, line)| sid == pane.session_id && sb_offset + r_idx == line)
+                .map(|(sid, line)| {
+                    let same_pane = sid == pane.session_id
+                        || self
+                            .merged_groups
+                            .get(&pane.session_id)
+                            .is_some_and(|m| m.contains(&sid));
+                    same_pane && sb_offset + r_idx == line
+                })
                 .unwrap_or(false);
             if let Some(q) = &active_search {
                 let line_lower = row_to_string(row).to_ascii_lowercase();

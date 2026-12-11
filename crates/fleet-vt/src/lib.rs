@@ -176,9 +176,9 @@ pub struct Terminal {
     row_cells: sys::GhosttyRenderStateRowCells,
     key_encoder: sys::GhosttyKeyEncoder,
     key_event: sys::GhosttyKeyEvent,
-    // Boxed so the Vec's address stays pinned on the heap while passed as FFI userdata.
-    #[allow(clippy::box_collection)]
-    pty_replies: Box<Vec<Vec<u8>>>,
+    // Heap-allocated raw pointer so libghostty-vt FFI callbacks can mutate the Vec without
+    // violating Rust's `Box` `noalias` guarantees; reclaimed in `Drop` after `ghostty_terminal_free`.
+    pty_replies: *mut Vec<Vec<u8>>,
     osc133: Osc133Tracker,
     default_fg: Rgb,
     default_bg: Rgb,
@@ -254,13 +254,12 @@ impl Terminal {
         let default_bg = Rgb::new(0x1a, 0x1b, 0x26);
         let default_cursor = Rgb::new(0x7a, 0xa2, 0xf7);
 
-        let mut pty_replies: Box<Vec<Vec<u8>>> = Box::default();
+        let pty_replies: *mut Vec<Vec<u8>> = Box::into_raw(Box::default());
         unsafe {
-            let userdata_ptr: *mut Vec<Vec<u8>> = &mut *pty_replies;
             let _ = sys::ghostty_terminal_set(
                 raw,
                 sys::GHOSTTY_TERMINAL_OPT_USERDATA,
-                userdata_ptr.cast(),
+                pty_replies.cast(),
             );
             let cb: sys::GhosttyTerminalWritePtyFn = Some(write_pty_trampoline);
             let _ = sys::ghostty_terminal_set(
@@ -344,12 +343,14 @@ impl Terminal {
 
     /// Drain any pending terminal query responses (DSR `CSI 6 n`, DECRQM, OSC 10/11, etc.) to send back to the PTY.
     pub fn take_pty_replies(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut *self.pty_replies)
+        // SAFETY: `&mut self` guarantees exclusive access while libghostty-vt is not executing a callback.
+        unsafe { std::mem::take(&mut *self.pty_replies) }
     }
 
     /// Reset transient shell/prompt parser state on SSH reconnect without wiping scrollback.
     pub fn reset_transient_integration(&mut self) {
-        self.pty_replies.clear();
+        // SAFETY: `&mut self` guarantees exclusive access while libghostty-vt is not executing a callback.
+        unsafe { (*self.pty_replies).clear() };
         self.osc133.reset_transient();
     }
 
@@ -374,8 +375,8 @@ impl Terminal {
     pub fn reset(&mut self) {
         unsafe {
             sys::ghostty_terminal_reset(self.raw);
+            (*self.pty_replies).clear();
         }
-        self.pty_replies.clear();
         self.osc133 = Osc133Tracker::new();
         let _ = self.set_default_colors(self.default_fg, self.default_bg, self.default_cursor);
         if let Some(p16) = self.ansi16 {
@@ -899,6 +900,7 @@ impl Drop for Terminal {
             sys::ghostty_render_state_row_iterator_free(self.row_iter);
             sys::ghostty_render_state_free(self.render_state);
             sys::ghostty_terminal_free(self.raw);
+            drop(Box::from_raw(self.pty_replies));
         }
     }
 }

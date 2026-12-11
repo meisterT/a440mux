@@ -30,6 +30,8 @@ enum ParserState {
     Csi,
     OscPayload,
     OscEsc,
+    StringSkip,
+    StringSkipEsc,
 }
 
 /// Streaming byte-by-byte parser for OSC 133 semantic prompt markers and O(1) active-line heuristics.
@@ -91,20 +93,7 @@ impl Osc133Tracker {
                     }
                     _ => {}
                 },
-                ParserState::Esc => match b {
-                    b']' => {
-                        self.buf.clear();
-                        self.state = ParserState::OscPayload;
-                    }
-                    b'[' => {
-                        self.csi_buf.clear();
-                        self.state = ParserState::Csi;
-                    }
-                    // Charset designation / intermediate bytes (e.g. `ESC ( B` in sgr0)
-                    0x20..=0x2f => self.state = ParserState::EscIntermediate,
-                    0x1b => self.state = ParserState::Esc,
-                    _ => self.state = ParserState::Ground,
-                },
+                ParserState::Esc => self.handle_esc(b),
                 ParserState::EscIntermediate => match b {
                     0x20..=0x2f => {}
                     0x1b => self.state = ParserState::Esc,
@@ -146,22 +135,48 @@ impl Osc133Tracker {
                         self.handle_osc();
                         self.state = ParserState::Ground;
                     } else {
-                        // Aborted OSC, treat as new ESC sequence
+                        // Aborted OSC, dispatch as a fresh ESC sequence
                         self.buf.clear();
-                        if b == b']' {
-                            self.state = ParserState::OscPayload;
-                        } else if b == b'[' {
-                            self.csi_buf.clear();
-                            self.state = ParserState::Csi;
-                        } else {
-                            self.state = ParserState::Ground;
-                        }
+                        self.handle_esc(b);
+                    }
+                }
+                ParserState::StringSkip => {
+                    if b == 0x1b {
+                        self.state = ParserState::StringSkipEsc;
+                    }
+                }
+                ParserState::StringSkipEsc => {
+                    if b == b'\\' {
+                        self.state = ParserState::Ground;
+                    } else {
+                        self.handle_esc(b);
                     }
                 }
             }
         }
         let line = String::from_utf8_lossy(&self.line_buf).into_owned();
         self.update_heuristics(&line);
+    }
+
+    fn handle_esc(&mut self, b: u8) {
+        match b {
+            b']' => {
+                self.buf.clear();
+                self.state = ParserState::OscPayload;
+            }
+            b'[' => {
+                self.csi_buf.clear();
+                self.state = ParserState::Csi;
+            }
+            // DCS (`ESC P`), APC (`ESC _`), PM (`ESC ^`), SOS (`ESC X`) — skip until ST (`ESC \`)
+            b'P' | b'_' | b'^' | b'X' => {
+                self.state = ParserState::StringSkip;
+            }
+            // Charset designation / intermediate bytes (e.g. `ESC ( B` in sgr0)
+            0x20..=0x2f => self.state = ParserState::EscIntermediate,
+            0x1b => self.state = ParserState::Esc,
+            _ => self.state = ParserState::Ground,
+        }
     }
 
     fn handle_osc(&mut self) {
@@ -181,18 +196,22 @@ impl Osc133Tracker {
             "A" => {
                 self.integration.phase = CommandPhase::Prompt;
                 self.integration.waiting_for_password = false;
+                self.line_buf.clear();
             }
             "B" => {
                 self.integration.phase = CommandPhase::Input;
                 self.integration.waiting_for_password = false;
+                self.line_buf.clear();
             }
             "C" => {
                 self.integration.phase = CommandPhase::Executing;
                 self.integration.waiting_for_password = false;
+                self.line_buf.clear();
             }
             "D" => {
                 self.integration.phase = CommandPhase::Prompt;
                 self.integration.waiting_for_password = false;
+                self.line_buf.clear();
                 self.integration.last_exit_code = parts
                     .next()
                     .and_then(|code_str| code_str.trim().parse::<i32>().ok());
@@ -236,5 +255,21 @@ mod tests {
         assert_eq!(tracker.integration.last_exit_code, Some(1));
         tracker.feed(b"\x1b]133;D\x07");
         assert_eq!(tracker.integration.last_exit_code, None);
+    }
+
+    #[test]
+    fn osc133_clears_password_state_and_dcs_payload_is_ignored() {
+        let mut tracker = Osc133Tracker::new();
+        tracker.feed(b"Password: ");
+        assert!(tracker.integration.waiting_for_password);
+        // OSC 133;A without a preceding newline must clear waiting_for_password
+        tracker.feed(b"\x1b]133;A\x07");
+        assert!(!tracker.integration.waiting_for_password);
+
+        // DCS / APC payloads containing "Password:" must not trigger the heuristic
+        tracker.feed(b"\x1bP1+rPassword:\x1b\\");
+        assert!(!tracker.integration.waiting_for_password);
+        tracker.feed(b"\x1b_Gi=1;Password:\x1b\\");
+        assert!(!tracker.integration.waiting_for_password);
     }
 }

@@ -72,63 +72,94 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     (qi == q_chars.len()).then_some(score - (c.len() as i32))
 }
 
-/// Pure-Rust glob matcher supporting `*`, `?`, and character classes (`[0-9]`, `[abc]`, `[!0-9]`).
+/// Pure-Rust O(p·t) glob matcher supporting `*`, `?`, and character classes (`[0-9]`, `[abc]`, `[!0-9]`).
 pub fn glob_match(pattern: &str, text: &str) -> bool {
+    enum Tok {
+        Star,
+        Any,
+        Char(char),
+        Class {
+            negated: bool,
+            ranges: Vec<(char, char)>,
+        },
+    }
+
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
-    glob_match_slice(&p, &t)
-}
-
-fn glob_match_slice(p: &[char], t: &[char]) -> bool {
-    match p.first() {
-        None => t.is_empty(),
-        Some('*') => {
-            let mut rest = &p[1..];
-            while rest.first() == Some(&'*') {
-                rest = &rest[1..];
+    let mut toks = Vec::with_capacity(p.len());
+    let mut i = 0;
+    while i < p.len() {
+        match p[i] {
+            '*' => {
+                if !matches!(toks.last(), Some(Tok::Star)) {
+                    toks.push(Tok::Star);
+                }
+                i += 1;
             }
-            if rest.is_empty() {
-                return true;
+            '?' => {
+                toks.push(Tok::Any);
+                i += 1;
             }
-            (0..=t.len()).any(|i| glob_match_slice(rest, &t[i..]))
-        }
-        Some('?') => !t.is_empty() && glob_match_slice(&p[1..], &t[1..]),
-        Some('[') => {
-            let Some(&ch) = t.first() else {
-                return false;
-            };
-            let Some(end) = p[1..].iter().position(|&c| c == ']') else {
-                return ch == '[' && glob_match_slice(&p[1..], &t[1..]);
-            };
-            let class = &p[1..1 + end];
-            let (negated, body) = match class.first() {
-                Some('!' | '^') => (true, &class[1..]),
-                _ => (false, class),
-            };
-            let mut matched = false;
-            let mut i = 0;
-            while i < body.len() {
-                if i + 2 < body.len() && body[i + 1] == '-' {
-                    if ch >= body[i] && ch <= body[i + 2] {
-                        matched = true;
-                        break;
+            '[' => {
+                if let Some(rel_end) = p[i + 1..].iter().position(|&c| c == ']') {
+                    let class = &p[i + 1..i + 1 + rel_end];
+                    let (negated, body) = match class.first() {
+                        Some('!' | '^') => (true, &class[1..]),
+                        _ => (false, class),
+                    };
+                    let mut ranges = Vec::new();
+                    let mut k = 0;
+                    while k < body.len() {
+                        if k + 2 < body.len() && body[k + 1] == '-' {
+                            ranges.push((body[k], body[k + 2]));
+                            k += 3;
+                        } else {
+                            ranges.push((body[k], body[k]));
+                            k += 1;
+                        }
                     }
-                    i += 3;
+                    toks.push(Tok::Class { negated, ranges });
+                    i += 2 + rel_end;
                 } else {
-                    if ch == body[i] {
-                        matched = true;
-                        break;
-                    }
+                    toks.push(Tok::Char('['));
                     i += 1;
                 }
             }
-            if negated {
-                matched = !matched;
+            c => {
+                toks.push(Tok::Char(c));
+                i += 1;
             }
-            matched && glob_match_slice(&p[2 + end..], &t[1..])
         }
-        Some(&pc) => t.first() == Some(&pc) && glob_match_slice(&p[1..], &t[1..]),
     }
+
+    let mut dp = vec![false; t.len() + 1];
+    dp[0] = true;
+    for tok in &toks {
+        match tok {
+            Tok::Star => {
+                for j in 1..=t.len() {
+                    dp[j] = dp[j] || dp[j - 1];
+                }
+            }
+            _ => {
+                for j in (1..=t.len()).rev() {
+                    let ch = t[j - 1];
+                    let m = match tok {
+                        Tok::Any => true,
+                        Tok::Char(c) => ch == *c,
+                        Tok::Class { negated, ranges } => {
+                            let hit = ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+                            if *negated { !hit } else { hit }
+                        }
+                        Tok::Star => unreachable!(),
+                    };
+                    dp[j] = dp[j - 1] && m;
+                }
+                dp[0] = false;
+            }
+        }
+    }
+    dp[t.len()]
 }
 
 /// Build ranked launcher results for the given query against the current `FleetManager`.
@@ -310,5 +341,10 @@ mod tests {
         assert!(fuzzy_score("node", "node-01").is_some());
         assert!(fuzzy_score("frfh", "Force Reconnect Focused Host").is_some());
         assert!(fuzzy_score("node", "Force Reconnect Focused Host").is_none());
+        // Adversarial multi-star pattern must finish in linear/polynomial time without exponential blowup
+        assert!(!glob_match(
+            "*a*a*a*a*a*a*a*a*a*a*b",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
     }
 }

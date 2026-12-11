@@ -2,6 +2,7 @@ pub mod diff;
 pub mod launcher;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -222,6 +223,7 @@ pub struct FleetManager {
     initial_size: PtySize,
     max_scrollback: usize,
     next_session_id: usize,
+    output_version: Arc<AtomicU64>,
 }
 
 impl FleetManager {
@@ -270,7 +272,14 @@ impl FleetManager {
             initial_size,
             max_scrollback,
             next_session_id,
+            output_version: Arc::new(AtomicU64::new(1)),
         })
+    }
+
+    /// Monotonically increasing counter bumped whenever any session receives output, resizes,
+    /// connects, disconnects, or is added/closed.
+    pub fn output_version(&self) -> u64 {
+        self.output_version.load(Ordering::Relaxed)
     }
 
     /// Register a lightweight callback invoked whenever any session receives output or changes state.
@@ -321,9 +330,11 @@ impl FleetManager {
         let sem = Arc::clone(&self.connect_semaphore);
         let size = self.initial_size;
         let wake = self.wake_cb.clone();
+        let output_version = Arc::clone(&self.output_version);
+        output_version.fetch_add(1, Ordering::Relaxed);
         rt.spawn(async move {
             let res = connect_with_throttling(transport, sem, &spec, size).await;
-            Self::attach_session_inner(inner, 0, res, size, wake);
+            Self::attach_session_inner(inner, 0, res, size, wake, output_version);
         });
         Ok(id)
     }
@@ -356,6 +367,7 @@ impl FleetManager {
                 .or_else(|| self.sessions.last())
                 .map(|s| s.id);
         }
+        self.output_version.fetch_add(1, Ordering::Relaxed);
         true
     }
 
@@ -371,9 +383,10 @@ impl FleetManager {
                 (guard.pty_size, guard.generation)
             };
             let wake = self.wake_cb.clone();
+            let output_version = Arc::clone(&self.output_version);
             rt.spawn(async move {
                 let res = connect_with_throttling(transport, sem, &spec, size).await;
-                Self::attach_session_inner(inner, expected_gen, res, size, wake);
+                Self::attach_session_inner(inner, expected_gen, res, size, wake, output_version);
             });
         }
     }
@@ -401,9 +414,11 @@ impl FleetManager {
         let sem = Arc::clone(&self.connect_semaphore);
         let inner = Arc::clone(&session.inner);
         let wake = self.wake_cb.clone();
+        let output_version = Arc::clone(&self.output_version);
+        output_version.fetch_add(1, Ordering::Relaxed);
         rt.spawn(async move {
             let res = connect_with_throttling(transport, sem, &spec, size).await;
-            Self::attach_session_inner(inner, expected_gen, res, size, wake);
+            Self::attach_session_inner(inner, expected_gen, res, size, wake, output_version);
         });
     }
 
@@ -420,9 +435,10 @@ impl FleetManager {
                 (guard.pty_size, guard.generation)
             };
             let wake = self.wake_cb.clone();
+            let output_version = Arc::clone(&self.output_version);
             handles.push(tokio::spawn(async move {
                 let res = connect_with_throttling(transport, sem, &spec, size).await;
-                Self::attach_session_inner(inner, expected_gen, res, size, wake);
+                Self::attach_session_inner(inner, expected_gen, res, size, wake, output_version);
             }));
         }
         for jh in handles {
@@ -447,8 +463,16 @@ impl FleetManager {
         if let Some(old) = old_handle {
             let _ = old.close();
         }
+        self.output_version.fetch_add(1, Ordering::Relaxed);
         let res = self.transport.connect(&spec, size).await;
-        Self::attach_session_inner(inner, expected_gen, res, size, self.wake_cb.clone());
+        Self::attach_session_inner(
+            inner,
+            expected_gen,
+            res,
+            size,
+            self.wake_cb.clone(),
+            Arc::clone(&self.output_version),
+        );
         Ok(())
     }
 
@@ -458,6 +482,7 @@ impl FleetManager {
         res: Result<fleet_transport::TransportSession, TransportError>,
         connected_size: PtySize,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
+        output_version: Arc<AtomicU64>,
     ) {
         match res {
             Ok(mut ts) => {
@@ -477,6 +502,7 @@ impl FleetManager {
                     let _ = ts.handle.close();
                     return;
                 }
+                output_version.fetch_add(1, Ordering::Relaxed);
                 if let Some((h, latest_sz)) = resize_needed {
                     let _ = h.resize(latest_sz);
                 }
@@ -484,6 +510,8 @@ impl FleetManager {
                     w();
                 }
                 tokio::spawn(async move {
+                    let mut saw_disconnect = false;
+                    let mut saw_stale = false;
                     while let Some(evt) = ts.events.recv().await {
                         let mut disconnected = false;
                         let mut stale_gen = false;
@@ -540,9 +568,11 @@ impl FleetManager {
                             }
                         }
                         if stale_gen {
+                            saw_stale = true;
                             let _ = ts.handle.close();
                             break;
                         }
+                        output_version.fetch_add(1, Ordering::Relaxed);
                         if let Some(h) = reply_handle {
                             for reply in pty_replies {
                                 let _ = h.write(&reply);
@@ -552,7 +582,29 @@ impl FleetManager {
                             w();
                         }
                         if disconnected {
+                            saw_disconnect = true;
                             break;
+                        }
+                    }
+                    // If the transport dropped its event sender without sending Disconnected,
+                    // transition cleanly to Disconnected instead of staying stuck in Idle/Streaming.
+                    if !saw_disconnect && !saw_stale {
+                        let transitioned = {
+                            let mut guard = inner.lock().unwrap();
+                            if !guard.closed && guard.generation == expected_gen {
+                                guard.waiting_for_password = false;
+                                guard.state = ConnectionState::Disconnected(None);
+                                guard.handle = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if transitioned {
+                            output_version.fetch_add(1, Ordering::Relaxed);
+                            if let Some(w) = &wake {
+                                w();
+                            }
                         }
                     }
                 });
@@ -572,8 +624,11 @@ impl FleetManager {
                         false
                     }
                 };
-                if !stale && let Some(w) = &wake {
-                    w();
+                if !stale {
+                    output_version.fetch_add(1, Ordering::Relaxed);
+                    if let Some(w) = &wake {
+                        w();
+                    }
                 }
             }
         }
@@ -714,6 +769,7 @@ impl FleetManager {
             if let Some(handle) = handle {
                 let _ = handle.resize(size);
             }
+            self.output_version.fetch_add(1, Ordering::Relaxed);
         }
     }
 

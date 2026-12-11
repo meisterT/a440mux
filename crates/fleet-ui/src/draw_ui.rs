@@ -12,7 +12,7 @@ use fleet_vt::{CellWidth, CursorStyle, RenderSnapshot};
 
 use crate::layout::{
     BOTTOM_BAR_HEIGHT, FILMSTRIP_ROW_H, FrameLayout, PaneLayout, Rect, compute_layout,
-    effective_grid_limits,
+    effective_grid_limits, grid_cell_content_size,
 };
 use crate::renderer::DrawList;
 use crate::theme::{Theme, ThemeKind};
@@ -25,6 +25,36 @@ const R_CTRL: f32 = 6.0;
 const R_CARD: f32 = 10.0;
 
 impl FleetApp {
+    fn resize_sessions_to(
+        &mut self,
+        ids: &[SessionId],
+        content_w: f32,
+        content_h: f32,
+        cw: f32,
+        ch: f32,
+    ) -> bool {
+        let cols = (content_w / cw).floor().max(8.0) as u16;
+        let rows = (content_h / ch).floor().max(2.0) as u16;
+        let sz = PtySize {
+            cols,
+            rows,
+            pixel_width: content_w as u16,
+            pixel_height: content_h as u16,
+        };
+        let mut changed = false;
+        for &sid in ids {
+            if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
+                self.last_pane_dims.insert(sid, (cols, rows));
+                if self.selection.map(|s| s.session_id) == Some(sid) {
+                    self.selection = None;
+                }
+                self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn build_frame(&mut self) {
         let Some(renderer) = &self.renderer else {
             return;
@@ -56,10 +86,12 @@ impl FleetApp {
         let ids: Vec<SessionId> = self.fleet.sessions.iter().map(|s| s.id).collect();
         let show_bottom_bar = self.input_focus == InputFocus::SearchBar;
 
-        // In Merge view, group connected, non-scrolled sessions with identical normalized output
+        // In Merge view, group all connected, non-scrolled sessions with identical normalized output
         // into equivalence classes (largest cluster first), keeping disconnected/scrolled hosts standalone.
-        // Debounce recomputation while hosts are actively streaming (<300ms since last byte) so
-        // async RTT differences don't cause transient split/merge flicker mid-command.
+        // Debounce merging while hosts are actively streaming (<300ms since last byte), but always
+        // rebuild immediately if a merged member disconnects/scrolls back, and at least every 1s so
+        // a single chatty host (`tail -f` / `btop`) can never freeze grouping or hide outliers.
+        let mut pre_snaps: HashMap<SessionId, RenderSnapshot> = HashMap::new();
         let display_ids: Vec<SessionId> =
             if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
                 let active_set: BTreeSet<SessionId> = ids.iter().copied().collect();
@@ -71,20 +103,33 @@ impl FleetApp {
                         .copied()
                         .collect::<BTreeSet<_>>()
                         != active_set;
+                let any_merged_member_invalid = self.merged_groups.values().any(|members| {
+                    members.len() > 1
+                        && members.iter().any(|&sid| {
+                            self.fleet.session(sid).is_none_or(|s| {
+                                !s.connection_state().is_connected() || s.is_scrolled_back()
+                            })
+                        })
+                });
                 let any_recent_output =
                     self.fleet.sessions.iter().any(|s| {
                         s.last_output_at().elapsed() < std::time::Duration::from_millis(300)
                     });
+                let max_debounce_elapsed =
+                    self.merge_last_rebuilt.elapsed() >= std::time::Duration::from_secs(1);
 
-                if self.merge_dirty || membership_changed || !any_recent_output {
+                if self.merge_dirty
+                    || membership_changed
+                    || any_merged_member_invalid
+                    || !any_recent_output
+                    || max_debounce_elapsed
+                {
                     self.merged_groups.clear();
                     self.merged_group_order.clear();
-                    let mut pre_snaps: HashMap<SessionId, RenderSnapshot> = HashMap::new();
                     let mut groupable_ids = Vec::new();
                     let mut standalone_ids = Vec::new();
                     for s in &self.fleet.sessions {
-                        if groupable_ids.len() < 64
-                            && s.connection_state().is_connected()
+                        if s.connection_state().is_connected()
                             && !s.is_scrolled_back()
                             && let Some(snap) = s.snapshot()
                         {
@@ -123,6 +168,7 @@ impl FleetApp {
                     }
                     self.merged_group_order = reps;
                     self.merge_dirty = false;
+                    self.merge_last_rebuilt = std::time::Instant::now();
                 }
                 self.merged_group_order.clone()
             } else {
@@ -131,6 +177,13 @@ impl FleetApp {
                 ids.clone()
             };
 
+        // Cap Merge layout at 2×2 per page to match its stable 2×2 PTY dimensions so >4 groups
+        // paginate cleanly instead of clipping the prompt at the bottom of smaller cells.
+        let (layout_cols, layout_rows) = if self.fleet.view_mode == ViewMode::Merge {
+            (eff_cols.clamp(1, 2), eff_rows.clamp(1, 2))
+        } else {
+            (eff_cols, eff_rows)
+        };
         let layout = compute_layout(
             w,
             h,
@@ -138,8 +191,8 @@ impl FleetApp {
             &display_ids,
             self.fleet.focused,
             self.fleet.zoomed,
-            eff_cols,
-            eff_rows,
+            layout_cols,
+            layout_rows,
             self.grid_page,
             show_bottom_bar,
         );
@@ -150,96 +203,43 @@ impl FleetApp {
         }
 
         // Sync terminal dimensions synchronously.
-        // In Merge view (when not zoomed), compute PTY dimensions from a stable 2×2 cell geometry
-        // (independent of both total fleet size and current merged group count) so 45-host fleets
-        // aren't squished to a 5×5 postage stamp AND merging/splitting panes never triggers SIGWINCH.
+        // In Merge view (when not zoomed), size all PTYs to the stable 2×2 cell geometry so
+        // merging/splitting panes never triggers SIGWINCH reflow storms.
+        let mut any_resized = false;
         if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
-            let ref_ids = [SessionId(0), SessionId(1), SessionId(2), SessionId(3)];
-            let stable_merge = compute_layout(
-                w,
-                h,
-                ViewMode::Grid,
-                &ref_ids,
-                None,
-                None,
-                eff_cols.clamp(1, 2),
-                eff_rows.clamp(1, 2),
-                0,
-                show_bottom_bar,
-            );
-            if let Some(primary) = stable_merge.panes.first() {
-                let cols = (primary.content.w / cw).floor().max(8.0) as u16;
-                let rows = (primary.content.h / ch).floor().max(2.0) as u16;
-                let sz = PtySize {
-                    cols,
-                    rows,
-                    pixel_width: primary.content.w as u16,
-                    pixel_height: primary.content.h as u16,
-                };
-                for &sid in &ids {
-                    if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
-                        self.last_pane_dims.insert(sid, (cols, rows));
-                        if self.selection.map(|s| s.session_id) == Some(sid) {
-                            self.selection = None;
-                        }
-                        self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
-                    }
-                }
-            }
+            let (mw, mh) = grid_cell_content_size(w, h, layout_cols, layout_rows, show_bottom_bar);
+            any_resized |= self.resize_sessions_to(&ids, mw, mh, cw, ch);
         } else {
-            // When not zoomed, also keep off-screen sessions (Focus filmstrip / paginated Grid)
-            // at the same dimensions as the active pane so viewport diffs compare matching geometries
-            // and switching hosts doesn't trigger a reflow jump.
             for pane in &layout.panes {
-                let cols = (pane.content.w / cw).floor().max(8.0) as u16;
-                let rows = (pane.content.h / ch).floor().max(2.0) as u16;
-                if self.last_pane_dims.get(&pane.session_id).copied() != Some((cols, rows)) {
-                    self.last_pane_dims.insert(pane.session_id, (cols, rows));
-                    if self.selection.map(|s| s.session_id) == Some(pane.session_id) {
-                        self.selection = None;
-                    }
-                    let sz = PtySize {
-                        cols,
-                        rows,
-                        pixel_width: pane.content.w as u16,
-                        pixel_height: pane.content.h as u16,
-                    };
-                    self.fleet
-                        .resize_session(pane.session_id, sz, cw as u32, ch as u32);
-                }
+                any_resized |= self.resize_sessions_to(
+                    &[pane.session_id],
+                    pane.content.w,
+                    pane.content.h,
+                    cw,
+                    ch,
+                );
             }
             if self.fleet.zoomed.is_none()
                 && let Some(primary) = layout.panes.first()
             {
-                let cols = (primary.content.w / cw).floor().max(8.0) as u16;
-                let rows = (primary.content.h / ch).floor().max(2.0) as u16;
-                let sz = PtySize {
-                    cols,
-                    rows,
-                    pixel_width: primary.content.w as u16,
-                    pixel_height: primary.content.h as u16,
-                };
-                for &sid in &ids {
-                    if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
-                        self.last_pane_dims.insert(sid, (cols, rows));
-                        if self.selection.map(|s| s.session_id) == Some(sid) {
-                            self.selection = None;
-                        }
-                        self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
-                    }
-                }
+                any_resized |=
+                    self.resize_sessions_to(&ids, primary.content.w, primary.content.h, cw, ch);
             }
         }
+        if any_resized {
+            pre_snaps.clear();
+        }
 
-        // Snapshot visible panes once
+        // Snapshot visible panes once (reusing Merge pre-snapshots when dimensions didn't change)
         let pane_snaps: Vec<(PaneLayout, Option<RenderSnapshot>)> = layout
             .panes
             .iter()
             .map(|&pane| {
-                let snap = self
-                    .fleet
-                    .session(pane.session_id)
-                    .and_then(|s| s.snapshot());
+                let snap = pre_snaps.remove(&pane.session_id).or_else(|| {
+                    self.fleet
+                        .session(pane.session_id)
+                        .and_then(|s| s.snapshot())
+                });
                 (pane, snap)
             })
             .collect();

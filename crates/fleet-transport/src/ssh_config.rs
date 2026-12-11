@@ -193,14 +193,14 @@ impl SshConfig {
                     block.identity_files.push(expand_tilde(val));
                 }
                 "proxyjump" => {
-                    // Preserve `"none"` on the HostBlock so OpenSSH first-match-wins prevents
-                    // falling through to a wildcard `Host * / ProxyJump bastion` self-loop!
-                    if block.proxy_jump.is_none() {
+                    // OpenSSH first-match-wins across both ProxyJump and ProxyCommand (whichever
+                    // appears first wins; preserve `"none"` to block fallback to wildcard blocks).
+                    if block.proxy_jump.is_none() && block.proxy_command.is_none() {
                         block.proxy_jump = Some(val.to_string());
                     }
                 }
                 "proxycommand" => {
-                    if block.proxy_command.is_none() {
+                    if block.proxy_command.is_none() && block.proxy_jump.is_none() {
                         block.proxy_command = Some(val.to_string());
                     }
                 }
@@ -261,11 +261,12 @@ impl SshConfig {
                 port = block.port;
             }
             identity_files.extend(block.identity_files.iter().cloned());
-            if proxy_jump.is_none() {
-                proxy_jump = block.proxy_jump.clone();
-            }
-            if proxy_command.is_none() {
-                proxy_command = block.proxy_command.clone();
+            if proxy_jump.is_none() && proxy_command.is_none() {
+                if block.proxy_jump.is_some() {
+                    proxy_jump = block.proxy_jump.clone();
+                } else if block.proxy_command.is_some() {
+                    proxy_command = block.proxy_command.clone();
+                }
             }
             if user_known_hosts_file.is_none() {
                 user_known_hosts_file = block.user_known_hosts_file.clone();
@@ -600,26 +601,37 @@ Host *
     fn parses_proxy_command_and_user_known_hosts_file() {
         let cfg = SshConfig::parse(
             r#"
-Host direct.seerc.internal
+Host direct.corp.example
     ProxyCommand none
 
-Host *.seerc.internal
-    User icpcadmin
-    ProxyCommand ~/.ssh/seerc-proxy %h %p
-    UserKnownHostsFile /tmp/known_hosts_seerc
-    IdentityFile /tmp/seerc-key
+Host jump-first.corp.example
+    ProxyJump bastion.corp.example
+    ProxyCommand /usr/local/bin/corp-proxy %h %p
+
+Host *.corp.example
+    User ops
+    ProxyCommand ~/.ssh/corp-proxy %h %p
+    ProxyJump ignored-bastion
+    UserKnownHostsFile /tmp/known_hosts_corp
+    IdentityFile /tmp/corp-key
 "#,
         );
-        let h = cfg.resolve("user-1190581.greece.seerc.internal");
-        assert_eq!(h.user, "icpcadmin");
-        assert_eq!(h.proxy_command.as_deref(), Some("~/.ssh/seerc-proxy %h %p"));
+        let h = cfg.resolve("worker-01.eu.corp.example");
+        assert_eq!(h.user, "ops");
+        assert_eq!(h.proxy_command.as_deref(), Some("~/.ssh/corp-proxy %h %p"));
+        assert!(h.proxy_jump.is_empty());
         assert_eq!(
             h.user_known_hosts_file.as_deref(),
-            Some(Path::new("/tmp/known_hosts_seerc"))
+            Some(Path::new("/tmp/known_hosts_corp"))
         );
 
         // `ProxyCommand none` overrides the wildcard block via first-match-wins.
-        let direct = cfg.resolve("direct.seerc.internal");
+        let direct = cfg.resolve("direct.corp.example");
         assert_eq!(direct.proxy_command, None);
+
+        // `ProxyJump` appearing before `ProxyCommand` wins.
+        let jf = cfg.resolve("jump-first.corp.example");
+        assert_eq!(jf.proxy_jump, vec!["bastion.corp.example"]);
+        assert_eq!(jf.proxy_command, None);
     }
 }

@@ -169,6 +169,7 @@ pub struct FleetApp {
     pub(crate) merged_groups: HashMap<SessionId, Vec<SessionId>>,
     pub(crate) merged_group_order: Vec<SessionId>,
     pub(crate) merge_dirty: bool,
+    pub(crate) merge_last_rebuilt: Instant,
     pub(crate) filmstrip_scroll: usize,
     pub(crate) last_filmstrip_focused: Option<SessionId>,
     last_cursor_icon: CursorIcon,
@@ -275,6 +276,7 @@ impl FleetApp {
             merged_groups: HashMap::new(),
             merged_group_order: Vec::new(),
             merge_dirty: true,
+            merge_last_rebuilt: Instant::now(),
             filmstrip_scroll: 0,
             last_filmstrip_focused: None,
             last_cursor_icon: CursorIcon::Default,
@@ -428,7 +430,11 @@ impl FleetApp {
     }
 
     fn per_page(&self) -> usize {
-        (self.eff_cols.max(1) * self.eff_rows.max(1)).max(1)
+        if self.fleet.view_mode == ViewMode::Merge {
+            (self.eff_cols.clamp(1, 2) * self.eff_rows.clamp(1, 2)).max(1)
+        } else {
+            (self.eff_cols.max(1) * self.eff_rows.max(1)).max(1)
+        }
     }
 
     pub(crate) fn sync_page_to_focused(&mut self) {
@@ -1982,6 +1988,15 @@ impl ApplicationHandler<UserEvent> for FleetApp {
         }
         if any_streaming {
             self.streaming_wake_armed = true;
+            // In Merge view, ensure a chatty host (tail -f / btop) never starves group updates >1s.
+            if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
+                let merge_due = self.merge_last_rebuilt + Duration::from_secs(1);
+                if merge_due <= now {
+                    self.request_redraw();
+                } else {
+                    next_wake = Some(next_wake.map_or(merge_due, |cur| cur.min(merge_due)));
+                }
+            }
         } else if self.streaming_wake_armed {
             self.streaming_wake_armed = false;
             self.request_redraw();

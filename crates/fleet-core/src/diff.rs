@@ -566,14 +566,14 @@ mod tests {
     #[test]
     fn groups_identical_panes_largest_first_and_respects_focused_rep() {
         let make = |idx: usize, dimms: usize| {
-            let mut lines = vec![format!("domjudge@domjudge-judgehost{idx}:~$ dmidecode")];
+            let mut lines = vec![format!("ops@worker-{idx}:~$ dmidecode")];
             for _ in 0..dimms {
                 lines.push("    Speed: 2666 MT/s".into());
             }
-            lines.push(format!("domjudge@domjudge-judgehost{idx}:~$ "));
+            lines.push(format!("ops@worker-{idx}:~$ "));
             PaneLines {
                 session_id: SessionId(idx - 1),
-                alias: Box::leak(format!("seerc-judgehost{idx}").into_boxed_str()),
+                alias: Box::leak(format!("worker-{idx}").into_boxed_str()),
                 hostname: "10.0.0.1",
                 lines,
             }

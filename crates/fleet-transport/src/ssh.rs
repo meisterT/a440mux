@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use russh::client;
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
 use russh::{ChannelMsg, Disconnect};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -60,12 +61,17 @@ impl SshTransport {
         }
     }
 
-    fn make_handler(&self, spec: &ConnectionSpec) -> ClientHandler {
+    fn make_handler(
+        &self,
+        spec: &ConnectionSpec,
+        prompt_waiting: Arc<AtomicUsize>,
+    ) -> ClientHandler {
         ClientHandler {
             host: spec.hostname.clone(),
             port: spec.port,
             known_hosts: self.known_hosts_for(spec),
             host_key_prompt: Arc::clone(&self.host_key_prompt),
+            prompt_waiting,
         }
     }
 
@@ -182,11 +188,56 @@ pub fn parse_jump_spec(raw: &str, ssh_config: &SshConfig) -> ConnectionSpec {
     spec
 }
 
+struct PromptWaitGuard(Arc<AtomicUsize>);
+
+impl PromptWaitGuard {
+    fn enter(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for PromptWaitGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Enforce an SSH handshake timeout while pausing the timer whenever the interactive
+/// host-key modal is open awaiting user input.
+async fn handshake_with_timeout<F, T>(
+    fut: F,
+    prompt_waiting: Arc<AtomicUsize>,
+    timeout: Duration,
+    timeout_msg: String,
+) -> Result<T, TransportError>
+where
+    F: std::future::Future<Output = Result<T, TransportError>>,
+{
+    tokio::pin!(fut);
+    let mut elapsed = Duration::ZERO;
+    let step = Duration::from_millis(500);
+    loop {
+        tokio::select! {
+            res = &mut fut => return res,
+            _ = tokio::time::sleep(step) => {
+                if prompt_waiting.load(Ordering::Acquire) == 0 {
+                    elapsed += step;
+                    if elapsed >= timeout {
+                        return Err(TransportError::ConnectFailed(timeout_msg));
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct ClientHandler {
     host: String,
     port: u16,
     known_hosts: KnownHosts,
     host_key_prompt: Arc<dyn HostKeyPrompt>,
+    prompt_waiting: Arc<AtomicUsize>,
 }
 
 impl client::Handler for ClientHandler {
@@ -202,11 +253,13 @@ impl client::Handler for ClientHandler {
         {
             HostKeyStatus::Trusted => Ok(true),
             HostKeyStatus::Unknown { fingerprint } => {
-                match self
-                    .host_key_prompt
-                    .confirm_unknown_host(&self.host, self.port, &fingerprint)
-                    .await
-                {
+                let decision = {
+                    let _guard = PromptWaitGuard::enter(&self.prompt_waiting);
+                    self.host_key_prompt
+                        .confirm_unknown_host(&self.host, self.port, &fingerprint)
+                        .await
+                };
+                match decision {
                     HostKeyDecision::TrustAndSave => {
                         let _ = self.known_hosts.trust_and_save(
                             &self.host,
@@ -362,18 +415,69 @@ async fn authenticate_session(
     )))
 }
 
-/// Expand OpenSSH `ProxyCommand` tokens (`%%`, `%h`, `%p`, `%r`, `%n`).
-pub fn expand_proxy_command(template: &str, spec: &ConnectionSpec) -> String {
+/// Reject shell metacharacters in `ProxyCommand` token values (CVE-2023-51385 hardening).
+fn validate_proxy_token(label: &str, value: &str) -> Result<(), TransportError> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    ';' | '|'
+                        | '&'
+                        | '$'
+                        | '`'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
+                        | '\\'
+                        | '\''
+                        | '"'
+                        | '{'
+                        | '}'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '!'
+                        | '~'
+                        | '#'
+                )
+        })
+    {
+        return Err(TransportError::ConnectFailed(format!(
+            "refusing unsafe {label} '{value}' in ProxyCommand"
+        )));
+    }
+    Ok(())
+}
+
+/// Expand OpenSSH `ProxyCommand` tokens (`%%`, `%h`, `%p`, `%r`, `%n`), rejecting shell metacharacters.
+pub fn expand_proxy_command(
+    template: &str,
+    spec: &ConnectionSpec,
+) -> Result<String, TransportError> {
     let mut out = String::with_capacity(template.len() + 32);
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '%' {
             match chars.next() {
                 Some('%') => out.push('%'),
-                Some('h') => out.push_str(&spec.hostname),
+                Some('h') => {
+                    validate_proxy_token("hostname", &spec.hostname)?;
+                    out.push_str(&spec.hostname);
+                }
                 Some('p') => out.push_str(&spec.port.to_string()),
-                Some('r') => out.push_str(&spec.user),
-                Some('n') => out.push_str(&spec.alias),
+                Some('r') => {
+                    validate_proxy_token("username", &spec.user)?;
+                    out.push_str(&spec.user);
+                }
+                Some('n') => {
+                    validate_proxy_token("alias", &spec.alias)?;
+                    out.push_str(&spec.alias);
+                }
                 Some(other) => {
                     out.push('%');
                     out.push(other);
@@ -384,7 +488,7 @@ pub fn expand_proxy_command(template: &str, spec: &ConnectionSpec) -> String {
             out.push(c);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Async stream wrapping an OpenSSH `ProxyCommand` child process's stdin/stdout pipes.
@@ -395,8 +499,11 @@ struct ProxyCommandStream {
 }
 
 impl ProxyCommandStream {
-    fn spawn(template: &str, spec: &ConnectionSpec) -> Result<Self, TransportError> {
-        let expanded = expand_proxy_command(template, spec);
+    fn spawn(
+        template: &str,
+        spec: &ConnectionSpec,
+    ) -> Result<(Self, Arc<Mutex<String>>), TransportError> {
+        let expanded = expand_proxy_command(template, spec)?;
         let mut cmd = if cfg!(windows) {
             let mut c = tokio::process::Command::new("cmd");
             c.args(["/C", &expanded]);
@@ -409,7 +516,7 @@ impl ProxyCommandStream {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
@@ -423,11 +530,70 @@ impl ProxyCommandStream {
             .stdout
             .take()
             .ok_or_else(|| TransportError::ConnectFailed("ProxyCommand missing stdout".into()))?;
-        Ok(Self {
-            stdin,
-            stdout,
-            _child: child,
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(mut stderr) = child.stderr.take() {
+            let buf_ref = Arc::clone(&stderr_buf);
+            tokio::spawn(async move {
+                let mut tmp = [0u8; 512];
+                while let Ok(n) = stderr.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&tmp[..n]);
+                    if let Ok(mut s) = buf_ref.lock() {
+                        s.push_str(&chunk);
+                        if s.len() > 2048 {
+                            let trim_at = s.len() - 2048;
+                            let mut idx = trim_at;
+                            while idx < s.len() && !s.is_char_boundary(idx) {
+                                idx += 1;
+                            }
+                            s.drain(..idx);
+                        }
+                    }
+                }
+            });
+        }
+        Ok((
+            Self {
+                stdin,
+                stdout,
+                _child: child,
+            },
+            stderr_buf,
+        ))
+    }
+}
+
+fn format_proxy_err(
+    prefix: &str,
+    err: TransportError,
+    stderr_buf: &Arc<Mutex<String>>,
+) -> TransportError {
+    if matches!(
+        err,
+        TransportError::HostKeyRejected { .. } | TransportError::AuthFailed(_)
+    ) {
+        return err;
+    }
+    let detail = stderr_buf
+        .lock()
+        .ok()
+        .map(|s| {
+            s.lines()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ")
         })
+        .unwrap_or_default();
+    if detail.trim().is_empty() {
+        TransportError::ConnectFailed(format!("{prefix}: {err}"))
+    } else {
+        TransportError::ConnectFailed(format!("{prefix}: {err} ({})", detail.trim()))
     }
 }
 
@@ -469,23 +635,31 @@ impl Transport for SshTransport {
         let mut jump_sessions: Vec<client::Handle<ClientHandler>> = Vec::new();
 
         const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
         let session = if !spec.proxy_jump.is_empty() {
             let hops = self.resolve_jump_chain(&spec.proxy_jump)?;
             for (idx, hop) in hops.iter().enumerate() {
                 let hop_cfg = self.make_client_config(hop);
-                let hop_handler = self.make_handler(hop);
+                let hop_prompt = Arc::new(AtomicUsize::new(0));
+                let hop_handler = self.make_handler(hop, Arc::clone(&hop_prompt));
                 let mut hop_session = if idx == 0 {
                     if let Some(proxy_cmd) = &hop.proxy_command {
-                        let stream = ProxyCommandStream::spawn(proxy_cmd, hop)?;
-                        client::connect_stream(hop_cfg, stream, hop_handler)
-                            .await
-                            .map_err(|e| {
-                                TransportError::ConnectFailed(format!(
-                                    "ProxyJump hop '{}' via ProxyCommand failed: {e}",
-                                    hop.alias
-                                ))
-                            })?
+                        let (stream, stderr_buf) = ProxyCommandStream::spawn(proxy_cmd, hop)?;
+                        handshake_with_timeout(
+                            client::connect_stream(hop_cfg, stream, hop_handler),
+                            hop_prompt,
+                            HANDSHAKE_TIMEOUT,
+                            format!("ProxyJump hop '{}' via ProxyCommand timed out", hop.alias),
+                        )
+                        .await
+                        .map_err(|e| {
+                            format_proxy_err(
+                                &format!("ProxyJump hop '{}' via ProxyCommand failed", hop.alias),
+                                e,
+                                &stderr_buf,
+                            )
+                        })?
                     } else {
                         let addr = format_socket_target(&hop.hostname, hop.port);
                         let tcp = tokio::time::timeout(
@@ -505,14 +679,13 @@ impl Transport for SshTransport {
                                 hop.alias
                             ))
                         })?;
-                        client::connect_stream(hop_cfg, tcp, hop_handler)
-                            .await
-                            .map_err(|e| {
-                                TransportError::ConnectFailed(format!(
-                                    "ProxyJump hop '{}' ({}:{}) failed: {e}",
-                                    hop.alias, hop.hostname, hop.port
-                                ))
-                            })?
+                        handshake_with_timeout(
+                            client::connect_stream(hop_cfg, tcp, hop_handler),
+                            hop_prompt,
+                            HANDSHAKE_TIMEOUT,
+                            format!("ProxyJump hop '{}' ({addr}) handshake timed out", hop.alias),
+                        )
+                        .await?
                     }
                 } else {
                     let prev = jump_sessions.last().expect("previous jump session");
@@ -525,16 +698,25 @@ impl Transport for SshTransport {
                                 hop.alias, hop.hostname, hop.port
                             ))
                         })?;
-                    client::connect_stream(hop_cfg, tunnel.into_stream(), hop_handler)
-                        .await
-                        .map_err(|e| {
-                            TransportError::ConnectFailed(format!(
-                                "ProxyJump hop '{}' handshake failed: {e}",
-                                hop.alias
-                            ))
-                        })?
+                    handshake_with_timeout(
+                        client::connect_stream(hop_cfg, tunnel.into_stream(), hop_handler),
+                        hop_prompt,
+                        HANDSHAKE_TIMEOUT,
+                        format!("ProxyJump hop '{}' handshake timed out", hop.alias),
+                    )
+                    .await?
                 };
-                authenticate_session(&mut hop_session, hop, &self.auth).await?;
+                tokio::time::timeout(
+                    HANDSHAKE_TIMEOUT,
+                    authenticate_session(&mut hop_session, hop, &self.auth),
+                )
+                .await
+                .map_err(|_| {
+                    TransportError::ConnectFailed(format!(
+                        "ProxyJump hop '{}' auth timed out",
+                        hop.alias
+                    ))
+                })??;
                 jump_sessions.push(hop_session);
             }
 
@@ -550,24 +732,56 @@ impl Transport for SshTransport {
                 })?;
 
             let target_cfg = self.make_client_config(spec);
-            let target_handler = self.make_handler(spec);
-            let mut s = client::connect_stream(target_cfg, tunnel.into_stream(), target_handler)
-                .await
-                .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
-            authenticate_session(&mut s, spec, &self.auth).await?;
+            let target_prompt = Arc::new(AtomicUsize::new(0));
+            let target_handler = self.make_handler(spec, Arc::clone(&target_prompt));
+            let mut s = handshake_with_timeout(
+                client::connect_stream(target_cfg, tunnel.into_stream(), target_handler),
+                target_prompt,
+                HANDSHAKE_TIMEOUT,
+                format!(
+                    "SSH handshake to '{}:{}' timed out",
+                    spec.hostname, spec.port
+                ),
+            )
+            .await?;
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                authenticate_session(&mut s, spec, &self.auth),
+            )
+            .await
+            .map_err(|_| {
+                TransportError::ConnectFailed(format!(
+                    "SSH auth to '{}:{}' timed out",
+                    spec.hostname, spec.port
+                ))
+            })??;
             s
         } else if let Some(proxy_cmd) = &spec.proxy_command {
             let config = self.make_client_config(spec);
-            let handler = self.make_handler(spec);
-            let stream = ProxyCommandStream::spawn(proxy_cmd, spec)?;
-            let mut s = client::connect_stream(config, stream, handler)
-                .await
-                .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
-            authenticate_session(&mut s, spec, &self.auth).await?;
+            let prompt = Arc::new(AtomicUsize::new(0));
+            let handler = self.make_handler(spec, Arc::clone(&prompt));
+            let (stream, stderr_buf) = ProxyCommandStream::spawn(proxy_cmd, spec)?;
+            let mut s = handshake_with_timeout(
+                client::connect_stream(config, stream, handler),
+                prompt,
+                HANDSHAKE_TIMEOUT,
+                format!("ProxyCommand handshake to '{}' timed out", spec.alias),
+            )
+            .await
+            .map_err(|e| format_proxy_err("ProxyCommand failed", e, &stderr_buf))?;
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                authenticate_session(&mut s, spec, &self.auth),
+            )
+            .await
+            .map_err(|_| {
+                TransportError::ConnectFailed(format!("SSH auth to '{}' timed out", spec.alias))
+            })??;
             s
         } else {
             let config = self.make_client_config(spec);
-            let handler = self.make_handler(spec);
+            let prompt = Arc::new(AtomicUsize::new(0));
+            let handler = self.make_handler(spec, Arc::clone(&prompt));
             let addr = format_socket_target(&spec.hostname, spec.port);
             let tcp =
                 tokio::time::timeout(TCP_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr))
@@ -576,10 +790,21 @@ impl Transport for SshTransport {
                         TransportError::ConnectFailed(format!("connection to {addr} timed out"))
                     })?
                     .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
-            let mut s = client::connect_stream(config, tcp, handler)
-                .await
-                .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
-            authenticate_session(&mut s, spec, &self.auth).await?;
+            let mut s = handshake_with_timeout(
+                client::connect_stream(config, tcp, handler),
+                prompt,
+                HANDSHAKE_TIMEOUT,
+                format!("SSH handshake to {addr} timed out"),
+            )
+            .await?;
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                authenticate_session(&mut s, spec, &self.auth),
+            )
+            .await
+            .map_err(|_| {
+                TransportError::ConnectFailed(format!("SSH auth to {addr} timed out"))
+            })??;
             s
         };
 
@@ -669,5 +894,47 @@ impl Transport for SshTransport {
             handle: Arc::new(SshHandle { tx: cmd_tx }),
             events: evt_rx,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_spec(alias: &str, hostname: &str, user: &str) -> ConnectionSpec {
+        ConnectionSpec {
+            alias: alias.to_string(),
+            hostname: hostname.to_string(),
+            port: 2222,
+            user: user.to_string(),
+            identity_files: Vec::new(),
+            proxy_jump: Vec::new(),
+            proxy_command: None,
+            user_known_hosts_file: None,
+            keepalive_interval_secs: 30,
+        }
+    }
+
+    #[test]
+    fn expand_proxy_command_handles_tokens_escapes_and_rejects_injection() {
+        let spec = test_spec("web-01", "10.0.0.5", "ops");
+        assert_eq!(
+            expand_proxy_command(
+                "proxy --host %h --port %p --user %r --name %n %% %z %",
+                &spec
+            )
+            .unwrap(),
+            "proxy --host 10.0.0.5 --port 2222 --user ops --name web-01 % %z %"
+        );
+
+        // CVE-2023-51385: shell metacharacters or leading `-` must be rejected.
+        let bad_host = test_spec("web-01", "host;id", "ops");
+        assert!(expand_proxy_command("nc %h %p", &bad_host).is_err());
+
+        let bad_user = test_spec("web-01", "10.0.0.5", "$(whoami)");
+        assert!(expand_proxy_command("ssh -W %h:%p %r@jump", &bad_user).is_err());
+
+        let dash_host = test_spec("web-01", "-oProxyCommand=id", "ops");
+        assert!(expand_proxy_command("nc %h %p", &dash_host).is_err());
     }
 }

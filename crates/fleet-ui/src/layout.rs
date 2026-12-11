@@ -42,6 +42,33 @@ pub fn effective_grid_limits(
     (cols, rows)
 }
 
+/// Compute the inner terminal content `(width, height)` in logical pixels for a single cell
+/// in a `cols × rows` grid (used to keep Merge view PTYs at a stable 2×2 size).
+pub fn grid_cell_content_size(
+    width: f32,
+    height: f32,
+    cols: usize,
+    rows: usize,
+    show_bottom_bar: bool,
+) -> (f32, f32) {
+    let bottom_reserve = if show_bottom_bar {
+        BOTTOM_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    let body_w = (width - 2.0 * PANE_GAP).max(1.0);
+    let body_h = (height - TOP_HUD_HEIGHT - bottom_reserve - 2.0 * PANE_GAP).max(1.0);
+    let c = cols.max(1);
+    let r = rows.max(1);
+    let cell_w = ((body_w - PANE_GAP * (c.saturating_sub(1) as f32)) / c as f32).max(40.0);
+    let cell_h = ((body_h - PANE_GAP * (r.saturating_sub(1) as f32)) / r as f32).max(40.0);
+    let header_h = PANE_HEADER_HEIGHT.min(cell_h);
+    (
+        (cell_w - 22.0).max(1.0),
+        (cell_h - header_h - 12.0).max(1.0),
+    )
+}
+
 #[derive(Debug, Copy, Clone)]
 pub struct Rect {
     pub x: f32,

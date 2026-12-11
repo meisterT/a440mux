@@ -150,23 +150,24 @@ impl FleetApp {
         }
 
         // Sync terminal dimensions synchronously.
-        // In Merge view (when not zoomed), compute PTY dimensions from the stable Grid geometry
-        // for the full fleet (independent of how many merged groups exist) so merging/splitting
-        // panes NEVER triggers remote SIGWINCH reflow storms or merge/unmerge oscillation.
+        // In Merge view (when not zoomed), compute PTY dimensions from a stable 2×2 cell geometry
+        // (independent of both total fleet size and current merged group count) so 45-host fleets
+        // aren't squished to a 5×5 postage stamp AND merging/splitting panes never triggers SIGWINCH.
         if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
-            let stable_grid = compute_layout(
+            let ref_ids = [SessionId(0), SessionId(1), SessionId(2), SessionId(3)];
+            let stable_merge = compute_layout(
                 w,
                 h,
                 ViewMode::Grid,
-                &ids,
-                self.fleet.focused,
+                &ref_ids,
                 None,
-                eff_cols,
-                eff_rows,
+                None,
+                eff_cols.clamp(1, 2),
+                eff_rows.clamp(1, 2),
                 0,
                 show_bottom_bar,
             );
-            if let Some(primary) = stable_grid.panes.first() {
+            if let Some(primary) = stable_merge.panes.first() {
                 let cols = (primary.content.w / cw).floor().max(8.0) as u16;
                 let rows = (primary.content.h / ch).floor().max(2.0) as u16;
                 let sz = PtySize {

@@ -12,6 +12,8 @@ pub struct HostBlock {
     pub port: Option<u16>,
     pub identity_files: Vec<PathBuf>,
     pub proxy_jump: Option<String>,
+    pub proxy_command: Option<String>,
+    pub user_known_hosts_file: Option<String>,
     pub forward_agent: Option<bool>,
     pub server_alive_interval: Option<u64>,
 }
@@ -24,6 +26,8 @@ pub struct ResolvedHost {
     pub port: u16,
     pub identity_files: Vec<PathBuf>,
     pub proxy_jump: Vec<String>,
+    pub proxy_command: Option<String>,
+    pub user_known_hosts_file: Option<PathBuf>,
     pub forward_agent: bool,
     pub server_alive_interval: u64,
 }
@@ -195,6 +199,16 @@ impl SshConfig {
                         block.proxy_jump = Some(val.to_string());
                     }
                 }
+                "proxycommand" => {
+                    if block.proxy_command.is_none() {
+                        block.proxy_command = Some(val.to_string());
+                    }
+                }
+                "userknownhostsfile" => {
+                    if block.user_known_hosts_file.is_none() {
+                        block.user_known_hosts_file = Some(val.to_string());
+                    }
+                }
                 "forwardagent" => {
                     if block.forward_agent.is_none() {
                         block.forward_agent = Some(val.eq_ignore_ascii_case("yes"));
@@ -223,6 +237,8 @@ impl SshConfig {
         let mut port: Option<u16> = None;
         let mut identity_files: Vec<PathBuf> = Vec::new();
         let mut proxy_jump: Option<String> = None;
+        let mut proxy_command: Option<String> = None;
+        let mut user_known_hosts_file: Option<String> = None;
         let mut forward_agent: Option<bool> = None;
         let mut server_alive_interval: Option<u64> = None;
 
@@ -247,6 +263,12 @@ impl SshConfig {
             identity_files.extend(block.identity_files.iter().cloned());
             if proxy_jump.is_none() {
                 proxy_jump = block.proxy_jump.clone();
+            }
+            if proxy_command.is_none() {
+                proxy_command = block.proxy_command.clone();
+            }
+            if user_known_hosts_file.is_none() {
+                user_known_hosts_file = block.user_known_hosts_file.clone();
             }
             if forward_agent.is_none() {
                 forward_agent = block.forward_agent;
@@ -277,6 +299,15 @@ impl SshConfig {
             })
             .unwrap_or_default();
 
+        let resolved_proxy_cmd = proxy_command
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("none"));
+        let resolved_known_hosts = user_known_hosts_file
+            .as_deref()
+            .and_then(|s| s.split_whitespace().next())
+            .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("none"))
+            .map(expand_tilde);
+
         ResolvedHost {
             alias: alias.to_string(),
             hostname: resolved_hostname,
@@ -284,6 +315,8 @@ impl SshConfig {
             port: resolved_port,
             identity_files,
             proxy_jump: jumps,
+            proxy_command: resolved_proxy_cmd,
+            user_known_hosts_file: resolved_known_hosts,
             forward_agent: forward_agent.unwrap_or(false),
             server_alive_interval: server_alive_interval.unwrap_or(30),
         }
@@ -561,5 +594,32 @@ Host *
         assert_eq!(dev.server_alive_interval, 45);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_proxy_command_and_user_known_hosts_file() {
+        let cfg = SshConfig::parse(
+            r#"
+Host direct.seerc.internal
+    ProxyCommand none
+
+Host *.seerc.internal
+    User icpcadmin
+    ProxyCommand ~/.ssh/seerc-proxy %h %p
+    UserKnownHostsFile /tmp/known_hosts_seerc
+    IdentityFile /tmp/seerc-key
+"#,
+        );
+        let h = cfg.resolve("user-1190581.greece.seerc.internal");
+        assert_eq!(h.user, "icpcadmin");
+        assert_eq!(h.proxy_command.as_deref(), Some("~/.ssh/seerc-proxy %h %p"));
+        assert_eq!(
+            h.user_known_hosts_file.as_deref(),
+            Some(Path::new("/tmp/known_hosts_seerc"))
+        );
+
+        // `ProxyCommand none` overrides the wildcard block via first-match-wins.
+        let direct = cfg.resolve("direct.seerc.internal");
+        assert_eq!(direct.proxy_command, None);
     }
 }

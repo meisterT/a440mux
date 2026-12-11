@@ -22,6 +22,8 @@ pub struct HostEntry {
     pub tags: Vec<String>,
     pub identity_files: Vec<PathBuf>,
     pub proxy_jump: Vec<String>,
+    pub proxy_command: Option<String>,
+    pub user_known_hosts_file: Option<PathBuf>,
     pub keepalive_interval_secs: u64,
 }
 
@@ -40,6 +42,8 @@ impl HostEntry {
             user: self.user.clone(),
             identity_files: self.identity_files.clone(),
             proxy_jump: self.proxy_jump.clone(),
+            proxy_command: self.proxy_command.clone(),
+            user_known_hosts_file: self.user_known_hosts_file.clone(),
             keepalive_interval_secs: self.keepalive_interval_secs,
         }
     }
@@ -71,6 +75,8 @@ impl SshConfigInventory {
             tags: Vec::new(),
             identity_files: spec.identity_files,
             proxy_jump: spec.proxy_jump,
+            proxy_command: spec.proxy_command,
+            user_known_hosts_file: spec.user_known_hosts_file,
             keepalive_interval_secs: spec.keepalive_interval_secs,
         }
     }
@@ -98,6 +104,8 @@ pub fn demo_local_hosts(count: usize) -> Vec<HostEntry> {
                 tags: vec![group.to_string(), "local".to_string()],
                 identity_files: Vec::new(),
                 proxy_jump: Vec::new(),
+                proxy_command: None,
+                user_known_hosts_file: None,
                 keepalive_interval_secs: 30,
             }
         })

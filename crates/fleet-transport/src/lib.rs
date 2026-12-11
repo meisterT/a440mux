@@ -66,6 +66,8 @@ pub struct ConnectionSpec {
     pub user: String,
     pub identity_files: Vec<PathBuf>,
     pub proxy_jump: Vec<String>,
+    pub proxy_command: Option<String>,
+    pub user_known_hosts_file: Option<PathBuf>,
     pub keepalive_interval_secs: u64,
 }
 
@@ -78,6 +80,8 @@ impl From<ResolvedHost> for ConnectionSpec {
             user: r.user,
             identity_files: r.identity_files,
             proxy_jump: r.proxy_jump,
+            proxy_command: r.proxy_command,
+            user_known_hosts_file: r.user_known_hosts_file,
             keepalive_interval_secs: r.server_alive_interval,
         }
     }

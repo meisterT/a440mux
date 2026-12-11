@@ -1,7 +1,10 @@
 //! Native async SSH transport backed by `russh`.
 
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::process::Stdio;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,6 +12,7 @@ use russh::client;
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
 use russh::{ChannelMsg, Disconnect};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -48,11 +52,19 @@ impl SshTransport {
         self
     }
 
+    fn known_hosts_for(&self, spec: &ConnectionSpec) -> KnownHosts {
+        if let Some(path) = &spec.user_known_hosts_file {
+            KnownHosts::open(path.clone())
+        } else {
+            self.known_hosts.clone()
+        }
+    }
+
     fn make_handler(&self, spec: &ConnectionSpec) -> ClientHandler {
         ClientHandler {
             host: spec.hostname.clone(),
             port: spec.port,
-            known_hosts: self.known_hosts.clone(),
+            known_hosts: self.known_hosts_for(spec),
             host_key_prompt: Arc::clone(&self.host_key_prompt),
         }
     }
@@ -66,7 +78,7 @@ impl SshTransport {
         // Prefer host-key algorithms already saved in known_hosts for this host (matching OpenSSH),
         // so servers with older ECDSA/RSA entries negotiate their known key instead of failing.
         let saved = self
-            .known_hosts
+            .known_hosts_for(spec)
             .saved_key_algorithms(&spec.hostname, spec.port);
         if !saved.is_empty() {
             let defaults = config.preferred.key.as_ref();
@@ -350,6 +362,103 @@ async fn authenticate_session(
     )))
 }
 
+/// Expand OpenSSH `ProxyCommand` tokens (`%%`, `%h`, `%p`, `%r`, `%n`).
+pub fn expand_proxy_command(template: &str, spec: &ConnectionSpec) -> String {
+    let mut out = String::with_capacity(template.len() + 32);
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.next() {
+                Some('%') => out.push('%'),
+                Some('h') => out.push_str(&spec.hostname),
+                Some('p') => out.push_str(&spec.port.to_string()),
+                Some('r') => out.push_str(&spec.user),
+                Some('n') => out.push_str(&spec.alias),
+                Some(other) => {
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Async stream wrapping an OpenSSH `ProxyCommand` child process's stdin/stdout pipes.
+struct ProxyCommandStream {
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    _child: tokio::process::Child,
+}
+
+impl ProxyCommandStream {
+    fn spawn(template: &str, spec: &ConnectionSpec) -> Result<Self, TransportError> {
+        let expanded = expand_proxy_command(template, spec);
+        let mut cmd = if cfg!(windows) {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", &expanded]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", &expanded]);
+            c
+        };
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| {
+                TransportError::ConnectFailed(format!("ProxyCommand failed to spawn: {e}"))
+            })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| TransportError::ConnectFailed("ProxyCommand missing stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| TransportError::ConnectFailed("ProxyCommand missing stdout".into()))?;
+        Ok(Self {
+            stdin,
+            stdout,
+            _child: child,
+        })
+    }
+}
+
+impl AsyncRead for ProxyCommandStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stdout).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ProxyCommandStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stdin).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stdin).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stdin).poll_shutdown(cx)
+    }
+}
+
 #[async_trait]
 impl Transport for SshTransport {
     async fn connect(
@@ -361,54 +470,50 @@ impl Transport for SshTransport {
 
         const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-        let session = if spec.proxy_jump.is_empty() {
-            let config = self.make_client_config(spec);
-            let handler = self.make_handler(spec);
-            let addr = format_socket_target(&spec.hostname, spec.port);
-            let tcp =
-                tokio::time::timeout(TCP_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr))
-                    .await
-                    .map_err(|_| {
-                        TransportError::ConnectFailed(format!("connection to {addr} timed out"))
-                    })?
-                    .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
-            let mut s = client::connect_stream(config, tcp, handler)
-                .await
-                .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
-            authenticate_session(&mut s, spec, &self.auth).await?;
-            s
-        } else {
+        let session = if !spec.proxy_jump.is_empty() {
             let hops = self.resolve_jump_chain(&spec.proxy_jump)?;
             for (idx, hop) in hops.iter().enumerate() {
                 let hop_cfg = self.make_client_config(hop);
                 let hop_handler = self.make_handler(hop);
                 let mut hop_session = if idx == 0 {
-                    let addr = format_socket_target(&hop.hostname, hop.port);
-                    let tcp = tokio::time::timeout(
-                        TCP_CONNECT_TIMEOUT,
-                        tokio::net::TcpStream::connect(&addr),
-                    )
-                    .await
-                    .map_err(|_| {
-                        TransportError::ConnectFailed(format!(
-                            "ProxyJump hop '{}' ({addr}) timed out",
-                            hop.alias
-                        ))
-                    })?
-                    .map_err(|e| {
-                        TransportError::ConnectFailed(format!(
-                            "ProxyJump hop '{}' ({addr}) failed: {e}",
-                            hop.alias
-                        ))
-                    })?;
-                    client::connect_stream(hop_cfg, tcp, hop_handler)
+                    if let Some(proxy_cmd) = &hop.proxy_command {
+                        let stream = ProxyCommandStream::spawn(proxy_cmd, hop)?;
+                        client::connect_stream(hop_cfg, stream, hop_handler)
+                            .await
+                            .map_err(|e| {
+                                TransportError::ConnectFailed(format!(
+                                    "ProxyJump hop '{}' via ProxyCommand failed: {e}",
+                                    hop.alias
+                                ))
+                            })?
+                    } else {
+                        let addr = format_socket_target(&hop.hostname, hop.port);
+                        let tcp = tokio::time::timeout(
+                            TCP_CONNECT_TIMEOUT,
+                            tokio::net::TcpStream::connect(&addr),
+                        )
                         .await
-                        .map_err(|e| {
+                        .map_err(|_| {
                             TransportError::ConnectFailed(format!(
-                                "ProxyJump hop '{}' ({}:{}) failed: {e}",
-                                hop.alias, hop.hostname, hop.port
+                                "ProxyJump hop '{}' ({addr}) timed out",
+                                hop.alias
                             ))
                         })?
+                        .map_err(|e| {
+                            TransportError::ConnectFailed(format!(
+                                "ProxyJump hop '{}' ({addr}) failed: {e}",
+                                hop.alias
+                            ))
+                        })?;
+                        client::connect_stream(hop_cfg, tcp, hop_handler)
+                            .await
+                            .map_err(|e| {
+                                TransportError::ConnectFailed(format!(
+                                    "ProxyJump hop '{}' ({}:{}) failed: {e}",
+                                    hop.alias, hop.hostname, hop.port
+                                ))
+                            })?
+                    }
                 } else {
                     let prev = jump_sessions.last().expect("previous jump session");
                     let tunnel = prev
@@ -447,6 +552,31 @@ impl Transport for SshTransport {
             let target_cfg = self.make_client_config(spec);
             let target_handler = self.make_handler(spec);
             let mut s = client::connect_stream(target_cfg, tunnel.into_stream(), target_handler)
+                .await
+                .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
+            authenticate_session(&mut s, spec, &self.auth).await?;
+            s
+        } else if let Some(proxy_cmd) = &spec.proxy_command {
+            let config = self.make_client_config(spec);
+            let handler = self.make_handler(spec);
+            let stream = ProxyCommandStream::spawn(proxy_cmd, spec)?;
+            let mut s = client::connect_stream(config, stream, handler)
+                .await
+                .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
+            authenticate_session(&mut s, spec, &self.auth).await?;
+            s
+        } else {
+            let config = self.make_client_config(spec);
+            let handler = self.make_handler(spec);
+            let addr = format_socket_target(&spec.hostname, spec.port);
+            let tcp =
+                tokio::time::timeout(TCP_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr))
+                    .await
+                    .map_err(|_| {
+                        TransportError::ConnectFailed(format!("connection to {addr} timed out"))
+                    })?
+                    .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
+            let mut s = client::connect_stream(config, tcp, handler)
                 .await
                 .map_err(|e| TransportError::ConnectFailed(e.to_string()))?;
             authenticate_session(&mut s, spec, &self.auth).await?;

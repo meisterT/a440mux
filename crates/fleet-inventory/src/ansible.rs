@@ -220,6 +220,8 @@ impl AnsibleInventory {
                 tags,
                 identity_files,
                 proxy_jump: ssh.proxy_jump,
+                proxy_command: ssh.proxy_command,
+                user_known_hosts_file: ssh.user_known_hosts_file,
                 keepalive_interval_secs: ssh.server_alive_interval,
             });
         }

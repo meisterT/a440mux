@@ -28,6 +28,8 @@ async fn connects_10_ephemeral_ssh_hosts_and_broadcasts() {
             tags: vec!["test".to_string()],
             identity_files: Vec::new(),
             proxy_jump: Vec::new(),
+            proxy_command: None,
+            user_known_hosts_file: None,
             keepalive_interval_secs: 30,
         });
         servers.push(srv);
@@ -148,6 +150,8 @@ async fn connects_through_multi_hop_proxy_jump() {
             format!("tester@{}:{}", jump1.addr.ip(), jump1.addr.port()),
             format!("tester@{}:{}", jump2.addr.ip(), jump2.addr.port()),
         ],
+        proxy_command: None,
+        user_known_hosts_file: None,
         keepalive_interval_secs: 30,
     };
 

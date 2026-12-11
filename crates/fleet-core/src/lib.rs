@@ -812,6 +812,8 @@ mod tests {
                 tags: vec!["prod".to_string()],
                 identity_files: vec![],
                 proxy_jump: vec![],
+                proxy_command: None,
+                user_known_hosts_file: None,
                 keepalive_interval_secs: 30,
             })
             .collect()
@@ -861,6 +863,8 @@ mod tests {
                 tags: vec!["prod".into()],
                 identity_files: vec![],
                 proxy_jump: vec![],
+                proxy_command: None,
+                user_known_hosts_file: None,
                 keepalive_interval_secs: 30,
             },
             HostEntry {
@@ -871,6 +875,8 @@ mod tests {
                 tags: vec!["nonprod".into()],
                 identity_files: vec![],
                 proxy_jump: vec![],
+                proxy_command: None,
+                user_known_hosts_file: None,
                 keepalive_interval_secs: 30,
             },
             HostEntry {
@@ -881,6 +887,8 @@ mod tests {
                 tags: vec!["preprod".into()],
                 identity_files: vec![],
                 proxy_jump: vec![],
+                proxy_command: None,
+                user_known_hosts_file: None,
                 keepalive_interval_secs: 30,
             },
         ];

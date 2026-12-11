@@ -23,7 +23,7 @@ fleet-transport = { path = "crates/fleet-transport" }
 fleet-inventory = { path = "crates/fleet-inventory" }
 fleet-core = { path = "crates/fleet-core" }
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
 async-trait = "0.1"
 thiserror = "2"
 anyhow = "1"

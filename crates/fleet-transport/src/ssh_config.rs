@@ -138,7 +138,10 @@ impl SshConfig {
                 if let Some(block) = current.take() {
                     blocks.push(block);
                 }
-                let patterns = val.split_whitespace().map(|s| s.to_string()).collect();
+                let patterns = val
+                    .split_whitespace()
+                    .map(|s| unquote_outer(s).to_string())
+                    .collect();
                 current = Some(HostBlock {
                     patterns,
                     guard_patterns: enclosing_guards.to_vec(),
@@ -151,7 +154,7 @@ impl SshConfig {
                 if let Some(block) = current.take() {
                     blocks.push(block);
                 }
-                let patterns = if val.trim().eq_ignore_ascii_case("all") {
+                let patterns = if unquote_outer(val).trim().eq_ignore_ascii_case("all") {
                     vec!["*".to_string()]
                 } else {
                     Vec::new()
@@ -174,29 +177,29 @@ impl SshConfig {
             match key_lower.as_str() {
                 "hostname" => {
                     if block.hostname.is_none() {
-                        block.hostname = Some(val.to_string());
+                        block.hostname = Some(unquote_outer(val).to_string());
                     }
                 }
                 "user" => {
                     if block.user.is_none() {
-                        block.user = Some(val.to_string());
+                        block.user = Some(unquote_outer(val).to_string());
                     }
                 }
                 "port" => {
                     if block.port.is_none()
-                        && let Ok(p) = val.parse::<u16>()
+                        && let Ok(p) = unquote_outer(val).parse::<u16>()
                     {
                         block.port = Some(p);
                     }
                 }
                 "identityfile" => {
-                    block.identity_files.push(expand_tilde(val));
+                    block.identity_files.push(expand_tilde(unquote_outer(val)));
                 }
                 "proxyjump" => {
                     // OpenSSH first-match-wins across both ProxyJump and ProxyCommand (whichever
                     // appears first wins; preserve `"none"` to block fallback to wildcard blocks).
                     if block.proxy_jump.is_none() && block.proxy_command.is_none() {
-                        block.proxy_jump = Some(val.to_string());
+                        block.proxy_jump = Some(unquote_outer(val).to_string());
                     }
                 }
                 "proxycommand" => {
@@ -211,12 +214,12 @@ impl SshConfig {
                 }
                 "forwardagent" => {
                     if block.forward_agent.is_none() {
-                        block.forward_agent = Some(val.eq_ignore_ascii_case("yes"));
+                        block.forward_agent = Some(unquote_outer(val).eq_ignore_ascii_case("yes"));
                     }
                 }
                 "serveraliveinterval" => {
                     if block.server_alive_interval.is_none()
-                        && let Ok(secs) = val.parse::<u64>()
+                        && let Ok(secs) = unquote_outer(val).parse::<u64>()
                     {
                         block.server_alive_interval = Some(secs);
                     }
@@ -305,9 +308,18 @@ impl SshConfig {
             .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("none"));
         let resolved_known_hosts = user_known_hosts_file
             .as_deref()
-            .and_then(|s| s.split_whitespace().next())
-            .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("none"))
-            .map(expand_tilde);
+            .and_then(first_path_token)
+            .map(|p| {
+                if p.eq_ignore_ascii_case("none") {
+                    if cfg!(windows) {
+                        PathBuf::from("NUL")
+                    } else {
+                        PathBuf::from("/dev/null")
+                    }
+                } else {
+                    expand_tilde(p)
+                }
+            });
 
         ResolvedHost {
             alias: alias.to_string(),
@@ -364,11 +376,28 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
     let idx = split_idx?;
     let key = &line[..idx];
     let rest = line[idx..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-    let val = rest.trim().trim_matches('"');
+    let val = rest.trim();
     if key.is_empty() || val.is_empty() {
         return None;
     }
     Some((key, val))
+}
+
+fn unquote_outer(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
+fn first_path_token(s: &str) -> Option<&str> {
+    let s = s.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        let end = rest.find('"').unwrap_or(rest.len());
+        let tok = &rest[..end];
+        (!tok.is_empty()).then_some(tok)
+    } else {
+        s.split_whitespace().next().filter(|t| !t.is_empty())
+    }
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
@@ -633,5 +662,36 @@ Host *.corp.example
         let jf = cfg.resolve("jump-first.corp.example");
         assert_eq!(jf.proxy_jump, vec!["bastion.corp.example"]);
         assert_eq!(jf.proxy_command, None);
+    }
+
+    #[test]
+    fn preserves_quotes_in_proxy_command_and_parses_known_hosts_edge_cases() {
+        let cfg = SshConfig::parse(
+            r#"
+Host quoted-cmd
+    ProxyCommand sh -c "exec nc %h %p"
+    UserKnownHostsFile "/tmp/my known hosts" /tmp/fallback
+
+Host quoted-bin
+    ProxyCommand "/opt/my proxy/bin" %h %p
+    UserKnownHostsFile none
+"#,
+        );
+        let a = cfg.resolve("quoted-cmd");
+        assert_eq!(a.proxy_command.as_deref(), Some(r#"sh -c "exec nc %h %p""#));
+        assert_eq!(
+            a.user_known_hosts_file.as_deref(),
+            Some(Path::new("/tmp/my known hosts"))
+        );
+
+        let b = cfg.resolve("quoted-bin");
+        assert_eq!(
+            b.proxy_command.as_deref(),
+            Some(r#""/opt/my proxy/bin" %h %p"#)
+        );
+        assert_eq!(
+            b.user_known_hosts_file.as_deref(),
+            Some(Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" }))
+        );
     }
 }

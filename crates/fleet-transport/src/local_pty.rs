@@ -24,6 +24,14 @@ struct LocalPtyHandle {
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
 
+impl Drop for LocalPtyHandle {
+    fn drop(&mut self) {
+        if let Ok(mut k) = self.killer.lock() {
+            let _ = k.kill();
+        }
+    }
+}
+
 impl TransportHandle for LocalPtyHandle {
     fn write(&self, data: &[u8]) -> Result<(), TransportError> {
         let mut w = self.writer.lock().map_err(|_| TransportError::Closed)?;
@@ -111,9 +119,11 @@ impl Transport for LocalPtyTransport {
                             .send(TransportEvent::Data(buf[..n].to_vec()))
                             .is_err()
                         {
+                            let _ = child.kill();
                             break;
                         }
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
                         // On Linux, PTY slave hangup after `exit` yields EIO (errno 5) — normal EOF.
                         if e.raw_os_error() != Some(5) {

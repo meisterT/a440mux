@@ -139,12 +139,19 @@ impl KnownHosts {
 
             let parsed_key = match PublicKey::from_openssh(key_str) {
                 Ok(k) => k,
-                // Fail closed on unparseable line matching this host
                 Err(_) => {
-                    return HostKeyStatus::Mismatch {
-                        line: line_no,
-                        actual_fingerprint: actual_fp,
-                    };
+                    // Fail closed immediately for unparseable @revoked entries; for normal
+                    // lines (e.g. legacy ssh-dss or sk-* keys russh doesn't parse), record a
+                    // mismatch so a valid key on a later line can still match while still
+                    // failing closed if no line matches.
+                    if marker == Some("revoked") {
+                        return HostKeyStatus::Mismatch {
+                            line: line_no,
+                            actual_fingerprint: actual_fp,
+                        };
+                    }
+                    first_mismatch_line.get_or_insert(line_no);
+                    continue;
                 }
             };
 
@@ -180,11 +187,18 @@ impl KnownHosts {
     }
 
     pub fn trust_and_save(&self, host: &str, port: u16, key: &PublicKey) -> std::io::Result<()> {
-        let _guard = KNOWN_HOSTS_WRITE_LOCK.lock().unwrap();
+        if self.path == Path::new("/dev/null") || self.path == Path::new("NUL") {
+            return Ok(());
+        }
+        let _guard = KNOWN_HOSTS_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if matches!(self.verify(host, port, key), HostKeyStatus::Trusted) {
             return Ok(());
         }
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         learn_known_hosts_path(host, port, key, &self.path)
@@ -217,9 +231,10 @@ fn host_patterns_match(patterns_csv: &str, host: &str, port: u16) -> bool {
             None => (false, pat.as_str()),
         };
         let is_match = if port == 22 {
-            wildcard_match(pat, &host_lower) || wildcard_match(pat, &bracketed)
+            crate::ssh_config::wildcard_match(pat, &host_lower)
+                || crate::ssh_config::wildcard_match(pat, &bracketed)
         } else {
-            wildcard_match(pat, &bracketed)
+            crate::ssh_config::wildcard_match(pat, &bracketed)
         };
         if is_match {
             if negated {
@@ -279,34 +294,6 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(data);
     mac.finalize().into_bytes().into()
-}
-
-fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0, 0);
-    let (mut star_p, mut star_t) = (None, 0);
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_p = Some(pi);
-            star_t = ti;
-            pi += 1;
-        } else if let Some(sp) = star_p {
-            pi = sp + 1;
-            star_t += 1;
-            ti = star_t;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 #[cfg(test)]
@@ -501,6 +488,37 @@ mod tests {
         let count_after_second = fs::read_to_string(&path).unwrap().lines().count();
         assert_eq!(count_after_first, count_after_second);
         assert_eq!(kh.verify("new.test", 22, &ed1), HostKeyStatus::Trusted);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unsupported_key_line_does_not_mask_later_valid_key() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("a440mux_kh_unparseable_{}.txt", std::process::id()));
+        let ed1 = gen_pub(Algorithm::Ed25519);
+        let ed2 = gen_pub(Algorithm::Ed25519);
+        let ed1_s = ed1.to_openssh().unwrap();
+
+        let contents = format!(
+            "legacy.test ssh-dss AAAAB3NzaC1kc3MAAACBNOTAVALIDKEY\n\
+             legacy.test {ed1_s}\n\
+             broken-only.test ssh-dss AAAAB3NzaC1kc3MAAACBNOTAVALIDKEY\n"
+        );
+        fs::write(&path, contents).unwrap();
+        let kh = KnownHosts::open(path.clone());
+
+        // Valid key on a later line still matches despite an unparseable earlier line
+        assert_eq!(kh.verify("legacy.test", 22, &ed1), HostKeyStatus::Trusted);
+        // Non-matching key still fails closed as Mismatch
+        assert!(matches!(
+            kh.verify("legacy.test", 22, &ed2),
+            HostKeyStatus::Mismatch { line: 1, .. }
+        ));
+        assert!(matches!(
+            kh.verify("broken-only.test", 22, &ed1),
+            HostKeyStatus::Mismatch { line: 3, .. }
+        ));
 
         let _ = fs::remove_file(&path);
     }

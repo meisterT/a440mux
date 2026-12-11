@@ -120,12 +120,9 @@ impl AnsibleInventory {
         let all_vars = group_vars.get("all").cloned().unwrap_or_default();
 
         // Merge hosts by alias (preserving first-seen order).
-        // Keep group vars and host-level vars separate so host vars always win across multi-group hosts.
-        type MergedHost = (
-            BTreeSet<String>,
-            BTreeMap<String, String>,
-            BTreeMap<String, String>,
-        );
+        // Collect all direct groups and host-level vars first so group vars can be applied
+        // in strict ancestor-to-child order even when a host appears in multiple groups.
+        type MergedHost = (BTreeSet<String>, BTreeMap<String, String>);
         let mut merged_order: Vec<String> = Vec::new();
         let mut merged_hosts: BTreeMap<String, MergedHost> = BTreeMap::new();
 
@@ -133,39 +130,38 @@ impl AnsibleInventory {
             let Some(raws) = group_hosts.get(grp) else {
                 continue;
             };
-            // Ancestors sorted by descending depth (root ancestors first -> immediate parents -> direct group)
-            let mut ordered_groups = ancestors_by_depth(grp, &direct_parents);
-            ordered_groups.push(grp.clone());
-
             for raw in raws {
                 if !merged_hosts.contains_key(&raw.alias) {
                     merged_order.push(raw.alias.clone());
                 }
                 let entry = merged_hosts
                     .entry(raw.alias.clone())
-                    .or_insert_with(|| (BTreeSet::new(), all_vars.clone(), BTreeMap::new()));
-
-                for g in &ordered_groups {
-                    if let Some(gvars) = group_vars.get(g) {
-                        for (k, v) in gvars {
-                            entry.1.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if g != "ungrouped" {
-                        entry.0.insert(g.clone());
-                    }
-                }
+                    .or_insert_with(|| (BTreeSet::new(), BTreeMap::new()));
+                entry.0.insert(grp.clone());
                 for (k, v) in &raw.vars {
-                    entry.2.insert(k.clone(), v.clone());
+                    entry.1.insert(k.clone(), v.clone());
                 }
             }
         }
 
         let mut out = Vec::new();
         for alias in merged_order {
-            let Some((groups, mut vars, host_vars)) = merged_hosts.remove(&alias) else {
+            let Some((direct_groups, host_vars)) = merged_hosts.remove(&alias) else {
                 continue;
             };
+            let ordered_groups = all_groups_by_depth(&direct_groups, &direct_parents);
+            let mut groups: BTreeSet<String> = BTreeSet::new();
+            let mut vars = all_vars.clone();
+            for g in &ordered_groups {
+                if let Some(gvars) = group_vars.get(g) {
+                    for (k, v) in gvars {
+                        vars.insert(k.clone(), v.clone());
+                    }
+                }
+                if g != "ungrouped" {
+                    groups.insert(g.clone());
+                }
+            }
             vars.extend(host_vars);
             if let Some(filter) = group_filter {
                 let matches_filter = match filter {
@@ -185,15 +181,7 @@ impl AnsibleInventory {
             let lookup_key = explicit_host.map(String::as_str).unwrap_or(alias_host);
             let ssh = ssh_config.resolve(lookup_key);
 
-            let hostname = if let Some(h) = explicit_host {
-                if ssh.hostname != lookup_key {
-                    ssh.hostname
-                } else {
-                    h.clone()
-                }
-            } else {
-                ssh.hostname
-            };
+            let hostname = ssh.hostname;
             let port = vars
                 .get("ansible_port")
                 .or_else(|| vars.get("ansible_ssh_port"))
@@ -242,31 +230,33 @@ struct RawHost {
     vars: BTreeMap<String, String>,
 }
 
-/// Return all ancestor groups ordered from deepest ancestor (furthest from `group`) down to
-/// immediate parents so more-specific child groups override less-specific parent groups.
-fn ancestors_by_depth(group: &str, direct_parents: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+/// Return all direct and ancestor groups ordered from deepest ancestor down to direct child
+/// groups so more-specific child groups override less-specific parent groups even when a host
+/// is listed in both a parent and a child group.
+fn all_groups_by_depth(
+    direct_groups: &BTreeSet<String>,
+    direct_parents: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
     let mut depths: BTreeMap<String, usize> = BTreeMap::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-    if let Some(parents) = direct_parents.get(group) {
-        for p in parents {
-            if p != group {
-                queue.push_back((p.clone(), 1));
-            }
-        }
+    for g in direct_groups {
+        depths.insert(g.clone(), 0);
+        queue.push_back((g.clone(), 0));
     }
     while let Some((cur, d)) = queue.pop_front() {
-        if d > 32 {
+        if d >= 32 {
             continue;
         }
-        let prev = depths.get(&cur).copied().unwrap_or(0);
-        if d <= prev {
-            continue;
-        }
-        depths.insert(cur.clone(), d);
         if let Some(parents) = direct_parents.get(&cur) {
             for p in parents {
-                if p != group {
-                    queue.push_back((p.clone(), d + 1));
+                if p == &cur {
+                    continue;
+                }
+                let next_d = d + 1;
+                let prev = depths.get(p).copied();
+                if prev.is_none_or(|old| next_d > old) {
+                    depths.insert(p.clone(), next_d);
+                    queue.push_back((p.clone(), next_d));
                 }
             }
         }
@@ -281,19 +271,28 @@ fn strip_inline_comment(line: &str) -> &str {
     if line.trim_start().starts_with(';') {
         return "";
     }
-    let mut in_quotes = false;
+    let mut quote: Option<char> = None;
     for (idx, ch) in line.char_indices() {
-        match ch {
-            '"' | '\'' => in_quotes = !in_quotes,
-            '#' if !in_quotes => return &line[..idx],
-            _ => {}
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '#' => return &line[..idx],
+            None => {}
         }
     }
     line
 }
 
 fn unquote(s: &str) -> String {
-    s.trim_matches('"').trim_matches('\'').to_string()
+    s.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            s.strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        })
+        .unwrap_or(s)
+        .to_string()
 }
 
 /// Split an Ansible host line into whitespace-separated tokens while preserving quoted values with spaces.
@@ -506,5 +505,30 @@ ansible_user=top_user
         assert_eq!(leaf[0].user, "mid_user"); // immediate parent overrides grandparent
         assert_eq!(leaf[0].port, 2200); // mid-line `;` did not strip ansible_port
         assert_eq!(leaf[0].proxy_jump, vec!["bastion.internal"]);
+    }
+
+    #[test]
+    fn ansible_multi_group_child_overrides_parent_and_mixed_quotes() {
+        let ini = r#"
+[child]
+web-01 note='hello "world" # not a comment' ansible_port=2201 # real comment
+
+[parent]
+web-01
+
+[parent:children]
+child
+
+[parent:vars]
+ansible_user=parent_user
+
+[child:vars]
+ansible_user=child_user
+"#;
+        let hosts =
+            AnsibleInventory::parse_str_with_ssh_config(ini, None, &SshConfig::default()).unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].user, "child_user");
+        assert_eq!(hosts[0].port, 2201);
     }
 }

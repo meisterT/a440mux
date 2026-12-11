@@ -58,55 +58,78 @@ impl FleetApp {
 
         // In Merge view, group connected, non-scrolled sessions with identical normalized output
         // into equivalence classes (largest cluster first), keeping disconnected/scrolled hosts standalone.
-        self.merged_groups.clear();
-        self.merged_group_order.clear();
-        let mut pre_snaps: HashMap<SessionId, RenderSnapshot> = HashMap::new();
-        let display_ids: Vec<SessionId> = if self.fleet.view_mode == ViewMode::Merge
-            && self.fleet.zoomed.is_none()
-        {
-            let mut groupable_ids = Vec::new();
-            let mut standalone_ids = Vec::new();
-            for s in &self.fleet.sessions {
-                if groupable_ids.len() < 64
-                    && s.connection_state().is_connected()
-                    && !s.is_scrolled_back()
-                    && let Some(snap) = s.snapshot()
-                {
-                    pre_snaps.insert(s.id, snap);
-                    groupable_ids.push(s.id);
-                } else {
-                    standalone_ids.push(s.id);
+        // Debounce recomputation while hosts are actively streaming (<300ms since last byte) so
+        // async RTT differences don't cause transient split/merge flicker mid-command.
+        let display_ids: Vec<SessionId> =
+            if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
+                let active_set: BTreeSet<SessionId> = ids.iter().copied().collect();
+                let membership_changed = self.merged_group_order.is_empty()
+                    || self
+                        .merged_groups
+                        .values()
+                        .flatten()
+                        .copied()
+                        .collect::<BTreeSet<_>>()
+                        != active_set;
+                let any_recent_output =
+                    self.fleet.sessions.iter().any(|s| {
+                        s.last_output_at().elapsed() < std::time::Duration::from_millis(300)
+                    });
+
+                if self.merge_dirty || membership_changed || !any_recent_output {
+                    self.merged_groups.clear();
+                    self.merged_group_order.clear();
+                    let mut pre_snaps: HashMap<SessionId, RenderSnapshot> = HashMap::new();
+                    let mut groupable_ids = Vec::new();
+                    let mut standalone_ids = Vec::new();
+                    for s in &self.fleet.sessions {
+                        if groupable_ids.len() < 64
+                            && s.connection_state().is_connected()
+                            && !s.is_scrolled_back()
+                            && let Some(snap) = s.snapshot()
+                        {
+                            pre_snaps.insert(s.id, snap);
+                            groupable_ids.push(s.id);
+                        } else {
+                            standalone_ids.push(s.id);
+                        }
+                    }
+                    let lines_input: Vec<PaneLines<'_>> = groupable_ids
+                        .iter()
+                        .filter_map(|&sid| {
+                            let s = self.fleet.session(sid)?;
+                            let snap = pre_snaps.get(&sid)?;
+                            Some(PaneLines {
+                                session_id: sid,
+                                alias: s.host.alias.as_str(),
+                                hostname: s.host.hostname.as_str(),
+                                lines: snap.rows_data.iter().map(row_to_string).collect(),
+                            })
+                        })
+                        .collect();
+                    let groups = group_identical_panes(
+                        &lines_input,
+                        self.fleet.focused,
+                        self.fleet.normalize_diff,
+                    );
+                    let mut reps = Vec::with_capacity(groups.len() + standalone_ids.len());
+                    for g in groups {
+                        reps.push(g.representative);
+                        self.merged_groups.insert(g.representative, g.members);
+                    }
+                    for sid in standalone_ids {
+                        reps.push(sid);
+                        self.merged_groups.insert(sid, vec![sid]);
+                    }
+                    self.merged_group_order = reps;
+                    self.merge_dirty = false;
                 }
-            }
-            let lines_input: Vec<PaneLines<'_>> = groupable_ids
-                .iter()
-                .filter_map(|&sid| {
-                    let s = self.fleet.session(sid)?;
-                    let snap = pre_snaps.get(&sid)?;
-                    Some(PaneLines {
-                        session_id: sid,
-                        alias: s.host.alias.as_str(),
-                        hostname: s.host.hostname.as_str(),
-                        lines: snap.rows_data.iter().map(row_to_string).collect(),
-                    })
-                })
-                .collect();
-            let groups =
-                group_identical_panes(&lines_input, self.fleet.focused, self.fleet.normalize_diff);
-            let mut reps = Vec::with_capacity(groups.len() + standalone_ids.len());
-            for g in groups {
-                reps.push(g.representative);
-                self.merged_groups.insert(g.representative, g.members);
-            }
-            for sid in standalone_ids {
-                reps.push(sid);
-                self.merged_groups.insert(sid, vec![sid]);
-            }
-            self.merged_group_order = reps.clone();
-            reps
-        } else {
-            ids
-        };
+                self.merged_group_order.clone()
+            } else {
+                self.merged_groups.clear();
+                self.merged_group_order.clear();
+                ids.clone()
+            };
 
         let layout = compute_layout(
             w,
@@ -127,51 +150,87 @@ impl FleetApp {
         }
 
         // Sync terminal dimensions synchronously.
-        // When not zoomed, also keep off-screen sessions (Focus filmstrip / paginated Grid)
-        // at the same dimensions as the active pane so viewport diffs compare matching geometries
-        // and switching hosts doesn't trigger a reflow jump.
-        for pane in &layout.panes {
-            let cols = (pane.content.w / cw).floor().max(8.0) as u16;
-            let rows = (pane.content.h / ch).floor().max(2.0) as u16;
-            if self.last_pane_dims.get(&pane.session_id).copied() != Some((cols, rows)) {
-                self.last_pane_dims.insert(pane.session_id, (cols, rows));
-                if self.selection.map(|s| s.session_id) == Some(pane.session_id) {
-                    self.selection = None;
-                }
+        // In Merge view (when not zoomed), compute PTY dimensions from the stable Grid geometry
+        // for the full fleet (independent of how many merged groups exist) so merging/splitting
+        // panes NEVER triggers remote SIGWINCH reflow storms or merge/unmerge oscillation.
+        if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
+            let stable_grid = compute_layout(
+                w,
+                h,
+                ViewMode::Grid,
+                &ids,
+                self.fleet.focused,
+                None,
+                eff_cols,
+                eff_rows,
+                0,
+                show_bottom_bar,
+            );
+            if let Some(primary) = stable_grid.panes.first() {
+                let cols = (primary.content.w / cw).floor().max(8.0) as u16;
+                let rows = (primary.content.h / ch).floor().max(2.0) as u16;
                 let sz = PtySize {
                     cols,
                     rows,
-                    pixel_width: pane.content.w as u16,
-                    pixel_height: pane.content.h as u16,
+                    pixel_width: primary.content.w as u16,
+                    pixel_height: primary.content.h as u16,
                 };
-                self.fleet
-                    .resize_session(pane.session_id, sz, cw as u32, ch as u32);
+                for &sid in &ids {
+                    if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
+                        self.last_pane_dims.insert(sid, (cols, rows));
+                        if self.selection.map(|s| s.session_id) == Some(sid) {
+                            self.selection = None;
+                        }
+                        self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
+                    }
+                }
             }
-        }
-        if self.fleet.zoomed.is_none()
-            && let Some(primary) = layout.panes.first()
-        {
-            let cols = (primary.content.w / cw).floor().max(8.0) as u16;
-            let rows = (primary.content.h / ch).floor().max(2.0) as u16;
-            let sz = PtySize {
-                cols,
-                rows,
-                pixel_width: primary.content.w as u16,
-                pixel_height: primary.content.h as u16,
-            };
-            let all_ids: Vec<SessionId> = self.fleet.sessions.iter().map(|s| s.id).collect();
-            for sid in all_ids {
-                if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
-                    self.last_pane_dims.insert(sid, (cols, rows));
-                    if self.selection.map(|s| s.session_id) == Some(sid) {
+        } else {
+            // When not zoomed, also keep off-screen sessions (Focus filmstrip / paginated Grid)
+            // at the same dimensions as the active pane so viewport diffs compare matching geometries
+            // and switching hosts doesn't trigger a reflow jump.
+            for pane in &layout.panes {
+                let cols = (pane.content.w / cw).floor().max(8.0) as u16;
+                let rows = (pane.content.h / ch).floor().max(2.0) as u16;
+                if self.last_pane_dims.get(&pane.session_id).copied() != Some((cols, rows)) {
+                    self.last_pane_dims.insert(pane.session_id, (cols, rows));
+                    if self.selection.map(|s| s.session_id) == Some(pane.session_id) {
                         self.selection = None;
                     }
-                    self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
+                    let sz = PtySize {
+                        cols,
+                        rows,
+                        pixel_width: pane.content.w as u16,
+                        pixel_height: pane.content.h as u16,
+                    };
+                    self.fleet
+                        .resize_session(pane.session_id, sz, cw as u32, ch as u32);
+                }
+            }
+            if self.fleet.zoomed.is_none()
+                && let Some(primary) = layout.panes.first()
+            {
+                let cols = (primary.content.w / cw).floor().max(8.0) as u16;
+                let rows = (primary.content.h / ch).floor().max(2.0) as u16;
+                let sz = PtySize {
+                    cols,
+                    rows,
+                    pixel_width: primary.content.w as u16,
+                    pixel_height: primary.content.h as u16,
+                };
+                for &sid in &ids {
+                    if self.last_pane_dims.get(&sid).copied() != Some((cols, rows)) {
+                        self.last_pane_dims.insert(sid, (cols, rows));
+                        if self.selection.map(|s| s.session_id) == Some(sid) {
+                            self.selection = None;
+                        }
+                        self.fleet.resize_session(sid, sz, cw as u32, ch as u32);
+                    }
                 }
             }
         }
 
-        // Snapshot visible panes once (reusing Merge pre-snapshots when dimensions didn't change)
+        // Snapshot visible panes once
         let pane_snaps: Vec<(PaneLayout, Option<RenderSnapshot>)> = layout
             .panes
             .iter()
@@ -183,7 +242,6 @@ impl FleetApp {
                 (pane, snap)
             })
             .collect();
-        drop(pre_snaps);
 
         // Unified fleet-wide viewport diff across connected, non-scrolled sessions (up to 64)
         let mut diff_map: HashMap<SessionId, PaneDiff> = HashMap::new();

@@ -168,6 +168,7 @@ pub struct FleetApp {
     pub(crate) pane_diff_counts: HashMap<SessionId, usize>,
     pub(crate) merged_groups: HashMap<SessionId, Vec<SessionId>>,
     pub(crate) merged_group_order: Vec<SessionId>,
+    pub(crate) merge_dirty: bool,
     pub(crate) filmstrip_scroll: usize,
     pub(crate) last_filmstrip_focused: Option<SessionId>,
     last_cursor_icon: CursorIcon,
@@ -273,6 +274,7 @@ impl FleetApp {
             pane_diff_counts: HashMap::new(),
             merged_groups: HashMap::new(),
             merged_group_order: Vec::new(),
+            merge_dirty: true,
             filmstrip_scroll: 0,
             last_filmstrip_focused: None,
             last_cursor_icon: CursorIcon::Default,
@@ -335,6 +337,7 @@ impl FleetApp {
 
     fn toggle_normalize_diff(&mut self) {
         self.fleet.normalize_diff = !self.fleet.normalize_diff;
+        self.merge_dirty = true;
         self.app_cfg.normalize_diff = self.fleet.normalize_diff;
         let _ = self.app_cfg.save_to(&AppConfig::default_path());
         self.show_toast(format!(
@@ -852,6 +855,7 @@ impl FleetApp {
                         self.fleet.view_mode = ViewMode::Merge;
                         self.fleet.zoomed = None;
                         self.grid_page = 0;
+                        self.merge_dirty = true;
                     }
                     return;
                 }
@@ -1060,6 +1064,7 @@ impl FleetApp {
                 self.fleet.view_mode = ViewMode::Merge;
                 self.fleet.zoomed = None;
                 self.grid_page = 0;
+                self.merge_dirty = true;
             }
             Key::Named(NamedKey::Enter) => {
                 self.fleet.toggle_zoom();
@@ -1536,6 +1541,7 @@ impl FleetApp {
                             self.sync_page_to_focused();
                         } else if v == ViewMode::Merge {
                             self.grid_page = 0;
+                            self.merge_dirty = true;
                         }
                     }
                     HudAction::Filter(f) => self.apply_filter_with_toast(f),

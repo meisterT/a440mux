@@ -116,7 +116,7 @@ impl FleetApp {
                         s.last_output_at().elapsed() < std::time::Duration::from_millis(300)
                     });
                 let max_debounce_elapsed =
-                    self.merge_last_rebuilt.elapsed() >= std::time::Duration::from_secs(1);
+                    self.merge_last_rebuilt.elapsed() >= std::time::Duration::from_millis(2500);
 
                 if self.merge_dirty
                     || membership_changed

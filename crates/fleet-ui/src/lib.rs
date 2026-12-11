@@ -1988,9 +1988,9 @@ impl ApplicationHandler<UserEvent> for FleetApp {
         }
         if any_streaming {
             self.streaming_wake_armed = true;
-            // In Merge view, ensure a chatty host (tail -f / btop) never starves group updates >1s.
+            // In Merge view, ensure a chatty host (tail -f / btop) never starves group updates >2.5s.
             if self.fleet.view_mode == ViewMode::Merge && self.fleet.zoomed.is_none() {
-                let merge_due = self.merge_last_rebuilt + Duration::from_secs(1);
+                let merge_due = self.merge_last_rebuilt + Duration::from_millis(2500);
                 if merge_due <= now {
                     self.request_redraw();
                 } else {

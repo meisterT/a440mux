@@ -27,7 +27,8 @@ pub struct QuadInstance {
     pub mode: u32,
     pub radius: f32,
     pub border_w: f32,
-    pub _pad: u32,
+    /// Powerline shape id for `mode == 3` (see `box_draw::powerline_shape`); 0 otherwise.
+    pub shape: u32,
 }
 
 pub struct DrawList {
@@ -62,7 +63,7 @@ impl DrawList {
             mode: 0,
             radius,
             border_w: 0.0,
-            _pad: 0,
+            shape: 0,
         });
     }
 
@@ -97,7 +98,7 @@ impl DrawList {
             mode: 2,
             radius,
             border_w: thickness,
-            _pad: 0,
+            shape: 0,
         });
     }
 
@@ -129,7 +130,7 @@ impl DrawList {
                     mode: 1,
                     radius: 0.0,
                     border_w: 0.0,
-                    _pad: 0,
+                    shape: 0,
                 });
             }
             pen_x += advance;
@@ -165,7 +166,7 @@ impl DrawList {
                     mode: 1,
                     radius: 0.0,
                     border_w: 0.0,
-                    _pad: 0,
+                    shape: 0,
                 });
             }
             pen_x += adv;
@@ -267,7 +268,7 @@ impl DrawList {
                 mode: 1,
                 radius: 0.0,
                 border_w: 0.0,
-                _pad: 0,
+                shape: 0,
             });
         }
     }
@@ -288,6 +289,9 @@ impl DrawList {
         font_size: f32,
     ) {
         let span_w = if wide { cell_w * 2.0 } else { cell_w };
+        if crate::box_draw::draw_powerline(self, cell_x, cell_y, span_w, cell_h, ch, color) {
+            return;
+        }
         if crate::box_draw::draw_box_or_block(self, cell_x, cell_y, span_w, cell_h, ch, color) {
             return;
         }
@@ -306,7 +310,7 @@ impl DrawList {
                 mode: 1,
                 radius: 0.0,
                 border_w: 0.0,
-                _pad: 0,
+                shape: 0,
             });
         }
     }
@@ -525,6 +529,11 @@ impl GpuRenderer {
                     offset: 56,
                     shader_location: 7,
                     format: wgpu::VertexFormat::Float32,
+                },
+                wgpu::VertexAttribute {
+                    offset: 60,
+                    shader_location: 8,
+                    format: wgpu::VertexFormat::Uint32,
                 },
             ],
         };

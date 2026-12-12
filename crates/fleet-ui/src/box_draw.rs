@@ -1,6 +1,9 @@
 //! Geometric cell-sized rendering for Unicode Box Drawing (`U+2500..=U+257F`) and
 //! Block Elements (`U+2580..=U+259F`) so TUIs (`btop`, `htop`, `tmux`, `systemctl status`)
 //! join seamlessly across rows and columns with zero gaps.
+//!
+//! Powerline separators (`U+E0B0..=U+E0BF`) are drawn the same way, as anti-aliased shapes in the
+//! shader that exactly fill the cell, so prompt segments meet without notches whatever the font.
 
 use crate::layout::Rect;
 use crate::renderer::DrawList;
@@ -11,6 +14,39 @@ enum Line {
     Light,
     Heavy,
     Double,
+}
+
+/// Shader shape id (`mode == 3`) for a Powerline separator, or `None`.
+pub fn powerline_shape(ch: char) -> Option<u32> {
+    let cp = ch as u32;
+    (0xE0B0..=0xE0BF).contains(&cp).then(|| cp - 0xE0B0 + 1)
+}
+
+/// Draw a Powerline separator filling `(x, y, cw, ch_h)`. Returns `false` if `ch` is not one.
+pub fn draw_powerline(
+    dl: &mut DrawList,
+    x: f32,
+    y: f32,
+    cw: f32,
+    ch_h: f32,
+    ch: char,
+    color: [f32; 4],
+) -> bool {
+    let Some(shape) = powerline_shape(ch) else {
+        return false;
+    };
+    dl.instances.push(crate::renderer::QuadInstance {
+        pos: [x, y],
+        size: [cw, ch_h],
+        uv_pos: [0.0; 2],
+        uv_size: [0.0; 2],
+        color,
+        mode: 3,
+        radius: 0.0,
+        border_w: (cw * 0.14).round().clamp(1.0, 2.5),
+        shape,
+    });
+    true
 }
 
 /// Draw `ch` geometrically inside `(x, y, cw, ch_h)` if it is a supported box-drawing or block

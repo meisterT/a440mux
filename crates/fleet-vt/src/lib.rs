@@ -1,6 +1,6 @@
 pub mod osc133;
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::ptr;
 
 use ghostty_vt_sys as sys;
@@ -18,6 +18,8 @@ pub enum VtError {
     OutOfSpace,
     #[error("libghostty-vt no value")]
     NoValue,
+    #[error("libghostty-vt unsupported")]
+    Unsupported,
     #[error("libghostty-vt error code {0}")]
     Code(i32),
 }
@@ -29,6 +31,7 @@ fn check(res: sys::GhosttyResult) -> Result<(), VtError> {
         sys::GHOSTTY_INVALID_VALUE => Err(VtError::InvalidValue),
         sys::GHOSTTY_OUT_OF_SPACE => Err(VtError::OutOfSpace),
         sys::GHOSTTY_NO_VALUE => Err(VtError::NoValue),
+        sys::GHOSTTY_UNSUPPORTED => Err(VtError::Unsupported),
         other => Err(VtError::Code(other)),
     }
 }
@@ -193,13 +196,21 @@ unsafe impl Send for Terminal {}
 impl Terminal {
     pub fn new(cols: u16, rows: u16, max_scrollback: usize) -> Result<Self, VtError> {
         let mut raw: sys::GhosttyTerminal = ptr::null_mut();
-        let opts = sys::GhosttyTerminalOptions {
-            cols: cols.max(1),
-            rows: rows.max(1),
-            max_scrollback,
-        };
         unsafe {
-            check(sys::ghostty_terminal_new(ptr::null(), &mut raw, opts))?;
+            check(sys::ghostty_terminal_new(
+                ptr::null(),
+                &mut raw,
+                cols.max(1),
+                rows.max(1),
+            ))?;
+            if let Err(e) = check(sys::ghostty_terminal_set(
+                raw,
+                sys::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
+                (&max_scrollback as *const usize).cast(),
+            )) {
+                sys::ghostty_terminal_free(raw);
+                return Err(e);
+            }
         }
 
         let mut render_state: sys::GhosttyRenderState = ptr::null_mut();
@@ -387,24 +398,24 @@ impl Terminal {
     pub fn scroll_viewport(&mut self, action: ScrollAction) {
         let behavior = match action {
             ScrollAction::Top => sys::GhosttyTerminalScrollViewport {
-                tag: sys::GHOSTTY_SCROLL_VIEWPORT_TOP,
+                tag: sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP,
                 value: sys::GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
             },
             ScrollAction::Bottom => sys::GhosttyTerminalScrollViewport {
-                tag: sys::GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
+                tag: sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
                 value: sys::GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
             },
             ScrollAction::Delta(delta) => sys::GhosttyTerminalScrollViewport {
-                tag: sys::GHOSTTY_SCROLL_VIEWPORT_DELTA,
+                tag: sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
                 value: sys::GhosttyTerminalScrollViewportValue { delta },
             },
             ScrollAction::Row(row) => sys::GhosttyTerminalScrollViewport {
-                tag: sys::GHOSTTY_SCROLL_VIEWPORT_ROW,
+                tag: sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
                 value: sys::GhosttyTerminalScrollViewportValue { row },
             },
         };
         unsafe {
-            sys::ghostty_terminal_scroll_viewport(self.raw, behavior);
+            let _ = sys::ghostty_terminal_scroll_viewport(self.raw, behavior);
         }
     }
 
@@ -463,15 +474,18 @@ impl Terminal {
     }
 
     pub fn is_bracketed_paste(&self) -> bool {
-        let mut enabled = false;
+        let mut cfg = sys::GhosttyTerminalModeConfig {
+            mode: sys::GHOSTTY_MODE_BRACKETED_PASTE,
+            value: false,
+        };
         unsafe {
-            let _ = sys::ghostty_terminal_mode_get(
+            let _ = sys::ghostty_terminal_get(
                 self.raw,
-                sys::GHOSTTY_MODE_BRACKETED_PASTE,
-                &mut enabled,
+                sys::GHOSTTY_TERMINAL_DATA_MODE,
+                (&mut cfg as *mut sys::GhosttyTerminalModeConfig).cast(),
             );
         }
-        enabled
+        cfg.value
     }
 
     pub fn scrollbar(&self) -> ScrollbarState {
@@ -497,20 +511,24 @@ impl Terminal {
     /// Format the full active screen + scrollback as plain UTF-8 text.
     pub fn plain_text(&self, unwrap: bool) -> Result<String, VtError> {
         let mut formatter: sys::GhosttyFormatter = ptr::null_mut();
-        let opts = sys::GhosttyFormatterTerminalOptions {
-            emit: sys::GHOSTTY_FORMATTER_FORMAT_PLAIN,
-            unwrap,
-            trim: true,
-            ..Default::default()
-        };
 
         unsafe {
             check(sys::ghostty_formatter_terminal_new(
                 ptr::null(),
                 &mut formatter,
                 self.raw,
-                opts,
             ))?;
+            if unwrap {
+                let res = sys::ghostty_formatter_set(
+                    formatter,
+                    sys::GHOSTTY_FORMATTER_OPT_UNWRAP,
+                    (&unwrap as *const bool).cast(),
+                );
+                if res != sys::GHOSTTY_SUCCESS {
+                    sys::ghostty_formatter_free(formatter);
+                    return Err(check(res).unwrap_err());
+                }
+            }
             let mut out_ptr: *mut u8 = ptr::null_mut();
             let mut out_len: usize = 0;
             let res = sys::ghostty_formatter_format_alloc(
@@ -566,9 +584,10 @@ impl Terminal {
             };
 
             let mut colors = sys::GhosttyRenderStateColors::default();
-            check(sys::ghostty_render_state_colors_get(
+            check(sys::ghostty_render_state_get(
                 self.render_state,
-                &mut colors,
+                sys::GHOSTTY_RENDER_STATE_DATA_COLORS,
+                (&mut colors as *mut sys::GhosttyRenderStateColors).cast(),
             ))?;
             let default_fg = Rgb::from(colors.foreground);
             let default_bg = Rgb::from(colors.background);
@@ -578,8 +597,7 @@ impl Terminal {
             let mut cur_x: u16 = 0;
             let mut cur_y: u16 = 0;
             let mut cur_pw = false;
-            let mut cur_style_raw: sys::GhosttyRenderStateCursorVisualStyle =
-                sys::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+            let mut cur_style_raw: sys::GhosttyCursorStyle = sys::GHOSTTY_CURSOR_STYLE_BLOCK;
 
             let _ = sys::ghostty_render_state_get(
                 self.render_state,
@@ -606,7 +624,7 @@ impl Terminal {
             let _ = sys::ghostty_render_state_get(
                 self.render_state,
                 sys::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE,
-                (&mut cur_style_raw as *mut sys::GhosttyRenderStateCursorVisualStyle).cast(),
+                (&mut cur_style_raw as *mut sys::GhosttyCursorStyle).cast(),
             );
             let _ = sys::ghostty_render_state_get(
                 self.render_state,
@@ -615,11 +633,9 @@ impl Terminal {
             );
 
             let cur_style = match cur_style_raw {
-                sys::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR => CursorStyle::Bar,
-                sys::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE => CursorStyle::Underline,
-                sys::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW => {
-                    CursorStyle::BlockHollow
-                }
+                sys::GHOSTTY_CURSOR_STYLE_BAR => CursorStyle::Bar,
+                sys::GHOSTTY_CURSOR_STYLE_UNDERLINE => CursorStyle::Underline,
+                sys::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => CursorStyle::BlockHollow,
                 _ => CursorStyle::Block,
             };
 
@@ -743,13 +759,13 @@ impl Terminal {
                             ) == sys::GHOSTTY_SUCCESS
                             {
                                 (
-                                    style.bold,
-                                    style.italic,
-                                    style.faint,
-                                    style.inverse,
-                                    style.invisible,
-                                    style.underline != 0,
-                                    style.strikethrough,
+                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_BOLD) != 0,
+                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_ITALIC) != 0,
+                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_FAINT) != 0,
+                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_INVERSE) != 0,
+                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_INVISIBLE) != 0,
+                                    (style.flags & sys::GHOSTTY_STYLE_UNDERLINE_MASK) != 0,
+                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0,
                                 )
                             } else {
                                 (false, false, false, false, false, false, false)
@@ -780,7 +796,7 @@ impl Terminal {
                     let clean = false;
                     let _ = sys::ghostty_render_state_row_set(
                         self.row_iter,
-                        sys::GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY,
+                        sys::GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY,
                         (&clean as *const bool).cast(),
                     );
                 }
@@ -795,7 +811,7 @@ impl Terminal {
             let clean_state = sys::GHOSTTY_RENDER_STATE_DIRTY_FALSE;
             let _ = sys::ghostty_render_state_set(
                 self.render_state,
-                sys::GHOSTTY_RENDER_STATE_OPTION_DIRTY,
+                sys::GHOSTTY_RENDER_STATE_OPT_DIRTY,
                 (&clean_state as *const sys::GhosttyRenderStateDirty).cast(),
             );
 
@@ -828,38 +844,46 @@ impl Terminal {
         repeat: bool,
     ) -> Result<Vec<u8>, VtError> {
         unsafe {
-            sys::ghostty_key_encoder_setopt_from_terminal(self.key_encoder, self.raw);
-            sys::ghostty_key_event_set_action(
+            check(sys::ghostty_key_encoder_set_from_terminal(
+                self.key_encoder,
+                self.raw,
+            ))?;
+            check(sys::ghostty_key_event_set_action(
                 self.key_event,
                 if repeat {
                     sys::GHOSTTY_KEY_ACTION_REPEAT
                 } else {
                     sys::GHOSTTY_KEY_ACTION_PRESS
                 },
-            );
-            sys::ghostty_key_event_set_key(self.key_event, key);
-            sys::ghostty_key_event_set_mods(self.key_event, mods);
-            sys::ghostty_key_event_set_consumed_mods(self.key_event, consumed_mods);
-            if let Some(s) = utf8 {
-                sys::ghostty_key_event_set_utf8(
-                    self.key_event,
-                    s.as_ptr() as *const c_char,
-                    s.len(),
-                );
-            } else {
-                sys::ghostty_key_event_set_utf8(self.key_event, ptr::null(), 0);
-            }
-            sys::ghostty_key_event_set_unshifted_codepoint(
+            ))?;
+            check(sys::ghostty_key_event_set_key(self.key_event, key))?;
+            check(sys::ghostty_key_event_set_mods(self.key_event, mods))?;
+            check(sys::ghostty_key_event_set_consumed_mods(
+                self.key_event,
+                consumed_mods,
+            ))?;
+            let utf8_str = match utf8 {
+                Some(s) => sys::GhosttyString {
+                    ptr: s.as_ptr(),
+                    len: s.len(),
+                },
+                None => sys::GhosttyString {
+                    ptr: ptr::null(),
+                    len: 0,
+                },
+            };
+            check(sys::ghostty_key_event_set_utf8(self.key_event, utf8_str))?;
+            check(sys::ghostty_key_event_set_unshifted_codepoint(
                 self.key_event,
                 unshifted_cp.map(|c| c as u32).unwrap_or(0),
-            );
+            ))?;
 
             let mut buf = [0u8; 128];
             let mut out_len: usize = 0;
             let res = sys::ghostty_key_encoder_encode(
                 self.key_encoder,
                 self.key_event,
-                buf.as_mut_ptr() as *mut c_char,
+                buf.as_mut_ptr(),
                 buf.len(),
                 &mut out_len,
             );
@@ -868,7 +892,7 @@ impl Terminal {
                 check(sys::ghostty_key_encoder_encode(
                     self.key_encoder,
                     self.key_event,
-                    big.as_mut_ptr() as *mut c_char,
+                    big.as_mut_ptr(),
                     big.len(),
                     &mut out_len,
                 ))?;
@@ -979,5 +1003,38 @@ mod tests {
         term.write_bytes(b"\x1b[?2004h\x1b[6n");
         assert!(term.is_bracketed_paste());
         assert!(!term.take_pty_replies().is_empty());
+    }
+
+    #[test]
+    fn encodes_keys_with_terminal_state() {
+        let mut term = Terminal::new(80, 24, 100).unwrap();
+        let ctrl_c = term
+            .encode_key(
+                sys::GHOSTTY_KEY_A + 2,
+                sys::GHOSTTY_MODS_CTRL,
+                0,
+                None,
+                Some('c'),
+                false,
+            )
+            .unwrap();
+        assert_eq!(ctrl_c, vec![0x03]);
+
+        let plain_a = term
+            .encode_key(sys::GHOSTTY_KEY_A, 0, 0, Some("a"), Some('a'), false)
+            .unwrap();
+        assert_eq!(plain_a, b"a");
+
+        // Application cursor keys mode (DECCKM): ArrowUp switches from ESC [ A to ESC O A
+        let up_normal = term
+            .encode_key(sys::GHOSTTY_KEY_ARROW_UP, 0, 0, None, None, false)
+            .unwrap();
+        assert_eq!(up_normal, b"\x1b[A");
+
+        term.write_bytes(b"\x1b[?1h");
+        let up_app = term
+            .encode_key(sys::GHOSTTY_KEY_ARROW_UP, 0, 0, None, None, false)
+            .unwrap();
+        assert_eq!(up_app, b"\x1bOA");
     }
 }

@@ -1788,19 +1788,42 @@ impl FleetApp {
                 if !cell.invisible
                     && let Some(first_ch) = cell.text.chars().next()
                 {
-                    self.draw_list.glyph_at(
-                        &mut self.atlas,
-                        cell_x,
-                        cell_y,
-                        cw,
-                        ch,
-                        is_wide,
-                        first_ch,
-                        fg_rgba,
-                        cell.bold,
-                        cell.italic,
-                        font_size,
-                    );
+                    if !is_wide && self.atlas.is_fitted_icon(first_ch, cell.bold, cell.italic) {
+                        // Like kitty and Ghostty: an icon followed by a blank cell may use both.
+                        let next_blank = row.cells.get(c_idx + 1).is_some_and(|n| {
+                            n.width == CellWidth::Narrow
+                                && n.text.trim().is_empty()
+                                && n.bg == cell.bg
+                        });
+                        let cells = if next_blank && cell_x + 2.0 * cw <= max_cell_x {
+                            2
+                        } else {
+                            1
+                        };
+                        self.draw_list.icon_at(
+                            &mut self.atlas,
+                            cell_x,
+                            cell_y,
+                            first_ch,
+                            cells,
+                            fg_rgba,
+                            font_size,
+                        );
+                    } else {
+                        self.draw_list.glyph_at(
+                            &mut self.atlas,
+                            cell_x,
+                            cell_y,
+                            cw,
+                            ch,
+                            is_wide,
+                            first_ch,
+                            fg_rgba,
+                            cell.bold,
+                            cell.italic,
+                            font_size,
+                        );
+                    }
                 }
                 if cell.underline {
                     self.draw_list.rect(

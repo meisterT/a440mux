@@ -245,6 +245,33 @@ impl DrawList {
         }
     }
 
+    /// Draw a fitted Nerd Font icon spanning `cells` cells starting at `cell_x`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn icon_at(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        cell_x: f32,
+        cell_y: f32,
+        ch: char,
+        cells: u8,
+        color: [f32; 4],
+        font_size: f32,
+    ) {
+        if let Some(g) = atlas.get_or_rasterize_icon(ch, font_size, cells) {
+            self.instances.push(QuadInstance {
+                pos: [cell_x + g.offset_x, cell_y + g.offset_y],
+                size: [g.width, g.height],
+                uv_pos: g.uv_pos,
+                uv_size: g.uv_size,
+                color,
+                mode: 1,
+                radius: 0.0,
+                border_w: 0.0,
+                _pad: 0,
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn glyph_at(
         &mut self,

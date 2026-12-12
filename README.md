@@ -90,7 +90,9 @@ a440mux web-01 web-02 --theme tokyo-dark --max-cols 3 --max-rows 3 --tofu
 
 Run `a440mux --help` for the full flag list. Theme, font size, and diff toggles
 are saved to `~/.config/a440mux/config.toml`, where you can also set
-`font_family`, `max_scrollback`, `max_cols`, and `max_rows`.
+`font_family`, `max_scrollback`, `max_cols`, and `max_rows`. Nerd Font icons
+render out of the box from a built-in Symbols Nerd Font Mono; if your
+`font_family` is a patched Nerd Font, its own icons are used instead.
 
 ## Shortcuts
 

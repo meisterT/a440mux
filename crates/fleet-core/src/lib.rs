@@ -760,14 +760,21 @@ impl FleetManager {
 
     pub fn resize_session(&self, id: SessionId, size: PtySize, cell_w: u32, cell_h: u32) {
         if let Some(session) = self.session(id) {
-            let handle = {
+            let (handle, replies) = {
                 let mut guard = session.inner.lock().unwrap();
                 guard.pty_size = size;
                 let _ = guard.terminal.resize(size.cols, size.rows, cell_w, cell_h);
-                guard.handle.clone()
+                // Resizing emits an in-band size report (`CSI 48 ; rows ; cols ; h ; w t`) when the
+                // app enabled DEC mode 2048. Apps like Neovim rely on it and ignore SIGWINCH, so it
+                // must reach the PTY now rather than waiting for the next output batch.
+                let replies = guard.terminal.take_pty_replies();
+                (guard.handle.clone(), replies)
             };
             if let Some(handle) = handle {
                 let _ = handle.resize(size);
+                for reply in replies {
+                    let _ = handle.write(&reply);
+                }
             }
             self.output_version.fetch_add(1, Ordering::Relaxed);
         }
@@ -902,6 +909,49 @@ mod tests {
         mgr.scope = BroadcastScope::All;
         mgr.send_raw_bytes(b"date\r");
         assert_eq!(sent.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn resize_sends_in_band_size_report_immediately() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(RecordingTransport {
+            sent: Arc::clone(&sent),
+        });
+        let mut mgr = FleetManager::new(transport, make_hosts(), PtySize::default(), 500).unwrap();
+        mgr.connect_all().await;
+
+        // The recording handle loops writes back as output, so this enables DEC mode 2048 the
+        // way Neovim does at startup.
+        mgr.send_raw_bytes_to(SessionId(0), b"\x1b[?2048h");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        // Sessions start with `last_output_at` 10s in the past, so this waits for the echo.
+        while mgr
+            .session(SessionId(0))
+            .unwrap()
+            .last_output_at()
+            .elapsed()
+            > Duration::from_secs(1)
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "mode 2048 never applied"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        sent.lock().unwrap().clear();
+        let size = PtySize {
+            cols: 120,
+            rows: 40,
+            pixel_width: 960,
+            pixel_height: 640,
+        };
+        mgr.resize_session(SessionId(0), size, 8, 16);
+        let log = sent.lock().unwrap().clone();
+        assert_eq!(
+            log,
+            vec![("web-01".to_string(), b"\x1b[48;40;120;640;960t".to_vec())]
+        );
     }
 
     #[tokio::test]

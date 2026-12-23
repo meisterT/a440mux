@@ -714,6 +714,75 @@ impl SshTransport {
     }
 }
 
+/// Move data between an open shell and the app until either side ends the session.
+///
+/// Sending waits for the server to make room. The server may only do that once we have read what
+/// it sent, so sending and reading always go on side by side.
+async fn run_session(
+    session: client::Handle<ClientHandler>,
+    channel: russh::Channel<client::Msg>,
+    mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
+    evt_tx: mpsc::UnboundedSender<TransportEvent>,
+) {
+    let (mut reader, writer) = channel.split();
+    let (data_tx, mut data_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+
+    let send_data = async {
+        while let Some(bytes) = data_rx.recv().await {
+            writer.data(&bytes[..]).await?;
+        }
+        // Only reached if `data_tx` is gone, and that lives as long as this session.
+        std::future::pending::<Result<(), russh::Error>>().await
+    };
+    let run_commands = async {
+        // Resizing and closing overtake input that is still waiting to be sent.
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                SessionCommand::Write(bytes) => {
+                    let _ = data_tx.send(bytes);
+                }
+                SessionCommand::Resize(sz) => {
+                    let _ = writer
+                        .window_change(
+                            sz.cols as u32,
+                            sz.rows as u32,
+                            sz.pixel_width as u32,
+                            sz.pixel_height as u32,
+                        )
+                        .await;
+                }
+                SessionCommand::Close => break,
+            }
+        }
+        let _ = writer.eof().await;
+        let _ = session
+            .disconnect(Disconnect::ByApplication, "closed", "en")
+            .await;
+    };
+    let read = async {
+        while let Some(msg) = reader.wait().await {
+            let event = match msg {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    TransportEvent::Data(data.to_vec())
+                }
+                ChannelMsg::ExitStatus { exit_status } => TransportEvent::ExitStatus(exit_status),
+                ChannelMsg::Close => break,
+                _ => continue,
+            };
+            if evt_tx.send(event).is_err() {
+                break;
+            }
+        }
+    };
+
+    let reason = tokio::select! {
+        res = send_data => res.err().map(|e| e.to_string()),
+        () = run_commands => None,
+        () = read => None,
+    };
+    let _ = evt_tx.send(TransportEvent::Disconnected(reason));
+}
+
 #[async_trait]
 impl Transport for SshTransport {
     async fn connect(
@@ -853,7 +922,7 @@ impl Transport for SshTransport {
             .await?
         };
 
-        let mut channel = session
+        let channel = session
             .channel_open_session()
             .await
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
@@ -876,63 +945,13 @@ impl Transport for SshTransport {
             .await
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
 
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
         let (evt_tx, evt_rx) = mpsc::unbounded_channel::<TransportEvent>();
 
         tokio::spawn(async move {
             // Keep intermediate ProxyJump sessions alive until the target session terminates.
             let _keep_jumps_alive = jump_sessions;
-            loop {
-                tokio::select! {
-                    cmd = cmd_rx.recv() => {
-                        match cmd {
-                            Some(SessionCommand::Write(bytes)) => {
-                                if let Err(e) = channel.data(&bytes[..]).await {
-                                    let _ = evt_tx.send(TransportEvent::Disconnected(Some(e.to_string())));
-                                    break;
-                                }
-                            }
-                            Some(SessionCommand::Resize(sz)) => {
-                                let _ = channel.window_change(
-                                    sz.cols as u32,
-                                    sz.rows as u32,
-                                    sz.pixel_width as u32,
-                                    sz.pixel_height as u32,
-                                ).await;
-                            }
-                            Some(SessionCommand::Close) | None => {
-                                let _ = channel.eof().await;
-                                let _ = session.disconnect(Disconnect::ByApplication, "closed", "en").await;
-                                let _ = evt_tx.send(TransportEvent::Disconnected(None));
-                                break;
-                            }
-                        }
-                    }
-                    msg = channel.wait() => {
-                        match msg {
-                            Some(ChannelMsg::Data { data }) => {
-                                if evt_tx.send(TransportEvent::Data(data.to_vec())).is_err() {
-                                    break;
-                                }
-                            }
-                            Some(ChannelMsg::ExtendedData { data, .. }) => {
-                                if evt_tx.send(TransportEvent::Data(data.to_vec())).is_err() {
-                                    break;
-                                }
-                            }
-                            Some(ChannelMsg::ExitStatus { exit_status }) => {
-                                let _ = evt_tx.send(TransportEvent::ExitStatus(exit_status));
-                            }
-                            Some(ChannelMsg::Eof) => {}
-                            Some(ChannelMsg::Close) | None => {
-                                let _ = evt_tx.send(TransportEvent::Disconnected(None));
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
+            run_session(session, channel, cmd_rx, evt_tx).await;
         });
 
         Ok(TransportSession {

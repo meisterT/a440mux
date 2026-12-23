@@ -11,6 +11,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+/// How a mock server behaves.
+#[derive(Debug, Clone)]
+pub struct MockOptions {
+    pub window_size: u32,
+}
+
+impl Default for MockOptions {
+    fn default() -> Self {
+        Self {
+            window_size: 2 * 1024 * 1024,
+        }
+    }
+}
+
 /// An ephemeral in-process SSH server that accepts password or none auth,
 /// opens a pseudo-shell that echoes commands, supports `hostname`, `echo`, `exit <code>`,
 /// and emits OSC 133 semantic prompt markers.
@@ -23,6 +37,13 @@ pub struct EphemeralSshServer {
 
 impl EphemeralSshServer {
     pub async fn spawn(host_name: impl Into<String>) -> std::io::Result<Self> {
+        Self::spawn_with(host_name, MockOptions::default()).await
+    }
+
+    pub async fn spawn_with(
+        host_name: impl Into<String>,
+        options: MockOptions,
+    ) -> std::io::Result<Self> {
         let host_name = host_name.into();
         let key = PrivateKey::random(&mut rand_core_rng(), Algorithm::Ed25519)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -30,6 +51,7 @@ impl EphemeralSshServer {
 
         let config = Arc::new(russh::server::Config {
             keys: vec![key],
+            window_size: options.window_size,
             ..Default::default()
         });
 
@@ -216,7 +238,11 @@ impl russh::server::Handler for MockSshHandler {
             return Ok(());
         }
         let buf = self.line_buffers.entry(channel).or_default();
+        let mut echo = Vec::new();
         for &b in data {
+            if matches!(b, b'\r' | b'\n') && !echo.is_empty() {
+                session.data(channel, std::mem::take(&mut echo).into())?;
+            }
             if b == b'\r' || b == b'\n' {
                 let cmd = buf.trim().to_string();
                 buf.clear();
@@ -248,8 +274,11 @@ impl russh::server::Handler for MockSshHandler {
                 buf.pop();
             } else {
                 buf.push(b as char);
-                session.data(channel, vec![b].into())?;
+                echo.push(b);
             }
+        }
+        if !echo.is_empty() {
+            session.data(channel, echo.into())?;
         }
         Ok(())
     }

@@ -90,3 +90,55 @@ jobs:
         env:
           LIBGHOSTTY_VT_LIB_DIR: ${{ runner.temp }}/libghostty-vt
         run: cargo build --release --bin a440mux
+
+  test-pre-1-0:
+    name: Clippy & Test (pre-1.0 libghostty-vt)
+    runs-on: ubuntu-latest
+    env:
+      GHOSTTY_COMMIT: 4c725242b7dbe8c77c6e227ef1f9540c5ef17921
+      ZIG_VERSION: 0.16.0
+      LIBGHOSTTY_VT_LIB_DIR: ${{ github.workspace }}/../libghostty-vt-pre-1-0
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libx11-dev libxkbcommon-dev libwayland-dev
+
+      - name: Cache libghostty-vt
+        id: ghostty-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.LIBGHOSTTY_VT_LIB_DIR }}
+          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-baseline-${{ env.GHOSTTY_COMMIT }}-${{ env.ZIG_VERSION }}
+
+      - name: Setup Zig
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Build libghostty-vt from Ghostty
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        run: |
+          src="${RUNNER_TEMP}/ghostty"
+          mkdir -p "$src" "$LIBGHOSTTY_VT_LIB_DIR"
+          git -C "$src" init
+          git -C "$src" fetch --depth 1 https://github.com/ghostty-org/ghostty.git "$GHOSTTY_COMMIT"
+          git -C "$src" checkout FETCH_HEAD
+          (cd "$src" && zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dcpu=baseline)
+          cp -a "$src/zig-out/lib/." "$LIBGHOSTTY_VT_LIB_DIR/"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace

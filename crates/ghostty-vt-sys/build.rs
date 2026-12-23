@@ -1,8 +1,20 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MIN_VERSION: &str = "1.0.0";
+/// Exported only by the stable API (libghostty-vt >= 1.0).
+const V1_SYMBOL: &str = "ghostty_key_encoder_set_from_terminal";
+/// Its pre-1.0 predecessor.
+const LEGACY_SYMBOL: &str = "ghostty_key_encoder_setopt_from_terminal";
+
+const SYSTEM_LIB_DIRS: [&str; 6] = [
+    "/usr/lib",
+    "/usr/lib64",
+    "/lib",
+    "/lib64",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+];
 
 fn pkg_config_output(args: &[&str]) -> Option<String> {
     let out = Command::new("pkg-config").args(args).output().ok()?;
@@ -12,16 +24,50 @@ fn pkg_config_output(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn is_system_lib_dir(dir: &str) -> bool {
-    matches!(
-        dir,
-        "/usr/lib"
-            | "/usr/lib64"
-            | "/lib"
-            | "/lib64"
-            | "/usr/lib/x86_64-linux-gnu"
-            | "/usr/lib/aarch64-linux-gnu"
-    )
+/// Pick the bindings that match the library in `dirs`.
+///
+/// This inspects the exported symbols instead of the version number: calling through the wrong
+/// bindings would corrupt memory, and the symbols are what we actually depend on.
+fn select_api(dirs: &[PathBuf], use_static: bool) {
+    let names: &[&str] = if use_static {
+        &["libghostty-vt.a"]
+    } else {
+        &["libghostty-vt.so", "libghostty-vt.a"]
+    };
+    let Some(lib) = dirs
+        .iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|path| path.exists())
+    else {
+        // Leave it to the linker: with the wrong API it fails on a missing symbol.
+        println!("cargo:warning=could not locate libghostty-vt to detect its API; assuming >= 1.0");
+        return;
+    };
+    println!("cargo:rerun-if-changed={}", lib.display());
+    // Cargo only compares timestamps, and an installed library is often older than our last build.
+    // The versioned file behind the symlink goes away on an upgrade, which Cargo does notice.
+    if let Ok(real) = lib.canonicalize() {
+        println!("cargo:rerun-if-changed={}", real.display());
+    }
+    if exports(&lib, V1_SYMBOL) {
+        return;
+    }
+    if exports(&lib, LEGACY_SYMBOL) {
+        println!("cargo:rustc-cfg=ghostty_vt_legacy");
+        return;
+    }
+    panic!(
+        "{} has neither the libghostty-vt 1.x API nor the supported pre-1.0 one \
+         (no {V1_SYMBOL} or {LEGACY_SYMBOL})",
+        lib.display()
+    );
+}
+
+/// Whether the library's string table contains exactly `symbol` (symbol names are NUL-terminated).
+fn exports(lib: &Path, symbol: &str) -> bool {
+    let bytes = std::fs::read(lib).unwrap_or_else(|e| panic!("cannot read {}: {e}", lib.display()));
+    let needle = [b"\0", symbol.as_bytes(), b"\0"].concat();
+    bytes.windows(needle.len()).any(|w| w == needle)
 }
 
 fn try_pkg_config(use_static: bool) -> bool {
@@ -33,18 +79,14 @@ fn try_pkg_config(use_static: bool) -> bool {
         return false;
     };
 
-    if pkg_config_output(&[&format!("--atleast-version={MIN_VERSION}"), pkg]).is_none() {
-        let found = pkg_config_output(&["--modversion", pkg]).unwrap_or_else(|| "unknown".into());
-        panic!(
-            "found {pkg} {found} via pkg-config, but a440mux requires libghostty-vt >= {MIN_VERSION}"
-        );
+    let libdir = pkg_config_output(&["--variable=libdir", pkg]).filter(|dir| !dir.is_empty());
+    match &libdir {
+        Some(dir) => select_api(&[PathBuf::from(dir)], use_static),
+        None => select_api(&SYSTEM_LIB_DIRS.map(PathBuf::from), use_static),
     }
-
-    if let Some(libdir) = pkg_config_output(&["--variable=libdir", pkg])
-        && !libdir.is_empty()
-    {
+    if let Some(libdir) = libdir {
         println!("cargo:rustc-link-search=native={libdir}");
-        if !use_static && !is_system_lib_dir(&libdir) {
+        if !use_static && !SYSTEM_LIB_DIRS.contains(&libdir.as_str()) {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{libdir}");
         }
     }
@@ -71,6 +113,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_LIB_DIR");
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_STATIC");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo:rustc-check-cfg=cfg(ghostty_vt_legacy)");
 
     let use_static = env::var("LIBGHOSTTY_VT_STATIC")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -98,6 +141,11 @@ fn main() {
                 .exists()
                 .then_some(candidate)
         });
+
+    match &lib_dir {
+        Some(dir) => select_api(std::slice::from_ref(dir), use_static),
+        None => select_api(&SYSTEM_LIB_DIRS.map(PathBuf::from), use_static),
+    }
 
     if let Some(dir) = &lib_dir {
         println!("cargo:rustc-link-search=native={}", dir.display());

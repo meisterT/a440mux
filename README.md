@@ -56,16 +56,20 @@ install -m 755 a440mux-*/a440mux ~/.local/bin/
 
 ### Building from source
 
-You need `libghostty-vt` **1.0 or newer** (from your distribution's package
+You need `libghostty-vt`, preferably **1.0 or newer** (from your distribution's package
 repository, e.g. `libghostty-vt` on Arch Linux, or built from a
 [libghostty-vt release](https://lib.ghostty.org/vt/) /
 [Ghostty](https://github.com/ghostty-org/ghostty) with
 `zig build -Demit-lib-vt=true -Doptimize=ReleaseFast`) and standard Linux GUI dev
 libraries (`pkg-config`, `libfontconfig1-dev`, `libx11-dev`,
 `libxkbcommon-dev`, `libwayland-dev`). The build script checks
-`$LIBGHOSTTY_VT_LIB_DIR`, `pkg-config` (`libghostty-vt >= 1.0`),
+`$LIBGHOSTTY_VT_LIB_DIR`, `pkg-config` (`libghostty-vt`),
 `~/ghostty/zig-out/lib`, and `/usr/local/lib` automatically. Set
 `LIBGHOSTTY_VT_STATIC=1` to link statically.
+
+Builds of Ghostty's main branch from before the 1.0 release (they report
+version 0.1.0-dev) also work; CI tests commit `4c725242b`. The build script
+detects which API the library has, so there is nothing to configure.
 
 ```bash
 cargo build --release --bin a440mux

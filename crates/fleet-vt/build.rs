@@ -4,7 +4,7 @@ use std::process::Command;
 
 fn pkg_config_libdir() -> Option<Option<PathBuf>> {
     let ok = Command::new("pkg-config")
-        .args(["--atleast-version=1.0.0", "libghostty-vt"])
+        .args(["--exists", "libghostty-vt"])
         .status()
         .ok()?
         .success();

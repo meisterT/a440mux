@@ -197,20 +197,12 @@ impl Terminal {
     pub fn new(cols: u16, rows: u16, max_scrollback: usize) -> Result<Self, VtError> {
         let mut raw: sys::GhosttyTerminal = ptr::null_mut();
         unsafe {
-            check(sys::ghostty_terminal_new(
-                ptr::null(),
+            check(sys::terminal_new(
                 &mut raw,
                 cols.max(1),
                 rows.max(1),
+                max_scrollback,
             ))?;
-            if let Err(e) = check(sys::ghostty_terminal_set(
-                raw,
-                sys::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
-                (&max_scrollback as *const usize).cast(),
-            )) {
-                sys::ghostty_terminal_free(raw);
-                return Err(e);
-            }
         }
 
         let mut render_state: sys::GhosttyRenderState = ptr::null_mut();
@@ -415,7 +407,7 @@ impl Terminal {
             },
         };
         unsafe {
-            let _ = sys::ghostty_terminal_scroll_viewport(self.raw, behavior);
+            sys::terminal_scroll_viewport(self.raw, behavior);
         }
     }
 
@@ -473,19 +465,13 @@ impl Terminal {
         screen == sys::GHOSTTY_TERMINAL_SCREEN_ALTERNATE
     }
 
+    fn mode(&self, mode: sys::GhosttyMode) -> bool {
+        // SAFETY: `self.raw` is live for as long as `self` is.
+        unsafe { sys::terminal_mode(self.raw, mode) }
+    }
+
     pub fn is_bracketed_paste(&self) -> bool {
-        let mut cfg = sys::GhosttyTerminalModeConfig {
-            mode: sys::GHOSTTY_MODE_BRACKETED_PASTE,
-            value: false,
-        };
-        unsafe {
-            let _ = sys::ghostty_terminal_get(
-                self.raw,
-                sys::GHOSTTY_TERMINAL_DATA_MODE,
-                (&mut cfg as *mut sys::GhosttyTerminalModeConfig).cast(),
-            );
-        }
-        cfg.value
+        self.mode(sys::GHOSTTY_MODE_BRACKETED_PASTE)
     }
 
     pub fn scrollbar(&self) -> ScrollbarState {
@@ -513,22 +499,7 @@ impl Terminal {
         let mut formatter: sys::GhosttyFormatter = ptr::null_mut();
 
         unsafe {
-            check(sys::ghostty_formatter_terminal_new(
-                ptr::null(),
-                &mut formatter,
-                self.raw,
-            ))?;
-            if unwrap {
-                let res = sys::ghostty_formatter_set(
-                    formatter,
-                    sys::GHOSTTY_FORMATTER_OPT_UNWRAP,
-                    (&unwrap as *const bool).cast(),
-                );
-                if res != sys::GHOSTTY_SUCCESS {
-                    sys::ghostty_formatter_free(formatter);
-                    return Err(check(res).unwrap_err());
-                }
-            }
+            check(sys::plain_formatter_new(&mut formatter, self.raw, unwrap))?;
             let mut out_ptr: *mut u8 = ptr::null_mut();
             let mut out_len: usize = 0;
             let res = sys::ghostty_formatter_format_alloc(
@@ -584,11 +555,7 @@ impl Terminal {
             };
 
             let mut colors = sys::GhosttyRenderStateColors::default();
-            check(sys::ghostty_render_state_get(
-                self.render_state,
-                sys::GHOSTTY_RENDER_STATE_DATA_COLORS,
-                (&mut colors as *mut sys::GhosttyRenderStateColors).cast(),
-            ))?;
+            check(sys::render_state_colors(self.render_state, &mut colors))?;
             let default_fg = Rgb::from(colors.foreground);
             let default_bg = Rgb::from(colors.background);
 
@@ -749,45 +716,26 @@ impl Terminal {
                         (&mut has_styling as *mut bool).cast(),
                     );
 
-                    let (bold, italic, faint, inverse, invisible, underline, strikethrough) =
-                        if has_styling {
-                            let mut style = sys::GhosttyStyle::default();
-                            if sys::ghostty_render_state_row_cells_get(
-                                self.row_cells,
-                                sys::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
-                                (&mut style as *mut sys::GhosttyStyle).cast(),
-                            ) == sys::GHOSTTY_SUCCESS
-                            {
-                                (
-                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_BOLD) != 0,
-                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_ITALIC) != 0,
-                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_FAINT) != 0,
-                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_INVERSE) != 0,
-                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_INVISIBLE) != 0,
-                                    (style.flags & sys::GHOSTTY_STYLE_UNDERLINE_MASK) != 0,
-                                    (style.flags & sys::GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0,
-                                )
-                            } else {
-                                (false, false, false, false, false, false, false)
-                            }
-                        } else {
-                            (false, false, false, false, false, false, false)
-                        };
+                    let attrs = if has_styling {
+                        sys::cell_attributes(self.row_cells)
+                    } else {
+                        sys::CellAttributes::default()
+                    };
 
-                    let (final_fg, final_bg) = if inverse { (bg, fg) } else { (fg, bg) };
+                    let (final_fg, final_bg) = if attrs.inverse { (bg, fg) } else { (fg, bg) };
 
                     cells.push(RenderedCell {
                         text,
                         fg: final_fg,
                         bg: final_bg,
                         width,
-                        bold,
-                        italic,
-                        faint,
-                        inverse,
-                        invisible,
-                        underline,
-                        strikethrough,
+                        bold: attrs.bold,
+                        italic: attrs.italic,
+                        faint: attrs.faint,
+                        inverse: attrs.inverse,
+                        invisible: attrs.invisible,
+                        underline: attrs.underline,
+                        strikethrough: attrs.strikethrough,
                     });
                 }
 
@@ -844,38 +792,21 @@ impl Terminal {
         repeat: bool,
     ) -> Result<Vec<u8>, VtError> {
         unsafe {
-            check(sys::ghostty_key_encoder_set_from_terminal(
-                self.key_encoder,
-                self.raw,
-            ))?;
-            check(sys::ghostty_key_event_set_action(
+            check(sys::key_encoder_sync(self.key_encoder, self.raw))?;
+            check(sys::key_event_set(
                 self.key_event,
-                if repeat {
-                    sys::GHOSTTY_KEY_ACTION_REPEAT
-                } else {
-                    sys::GHOSTTY_KEY_ACTION_PRESS
+                &sys::KeyInput {
+                    action: if repeat {
+                        sys::GHOSTTY_KEY_ACTION_REPEAT
+                    } else {
+                        sys::GHOSTTY_KEY_ACTION_PRESS
+                    },
+                    key,
+                    mods,
+                    consumed_mods,
+                    utf8,
+                    unshifted_codepoint: unshifted_cp.map_or(0, u32::from),
                 },
-            ))?;
-            check(sys::ghostty_key_event_set_key(self.key_event, key))?;
-            check(sys::ghostty_key_event_set_mods(self.key_event, mods))?;
-            check(sys::ghostty_key_event_set_consumed_mods(
-                self.key_event,
-                consumed_mods,
-            ))?;
-            let utf8_str = match utf8 {
-                Some(s) => sys::GhosttyString {
-                    ptr: s.as_ptr(),
-                    len: s.len(),
-                },
-                None => sys::GhosttyString {
-                    ptr: ptr::null(),
-                    len: 0,
-                },
-            };
-            check(sys::ghostty_key_event_set_utf8(self.key_event, utf8_str))?;
-            check(sys::ghostty_key_event_set_unshifted_codepoint(
-                self.key_event,
-                unshifted_cp.map(|c| c as u32).unwrap_or(0),
             ))?;
 
             let mut buf = [0u8; 128];
@@ -1036,5 +967,45 @@ mod tests {
             .encode_key(sys::GHOSTTY_KEY_ARROW_UP, 0, 0, None, None, false)
             .unwrap();
         assert_eq!(up_app, b"\x1bOA");
+    }
+
+    #[test]
+    fn reads_every_text_attribute() {
+        let mut term = Terminal::new(20, 2, 0).unwrap();
+        for sgr in [1, 3, 2, 7, 8, 4, 9] {
+            term.write_bytes(format!("\x1b[0;{sgr}mx").as_bytes());
+        }
+        let snap = term.snapshot().unwrap();
+        for (i, c) in snap.rows_data[0].cells[..7].iter().enumerate() {
+            let got = [
+                c.bold,
+                c.italic,
+                c.faint,
+                c.inverse,
+                c.invisible,
+                c.underline,
+                c.strikethrough,
+            ];
+            assert_eq!(got, std::array::from_fn(|j| i == j), "attribute {i}");
+        }
+    }
+
+    #[test]
+    fn scrolls_and_unwraps() {
+        let mut term = Terminal::new(10, 3, 1000).unwrap();
+        term.write_bytes(b"0123456789abcde\r\n1\r\n2\r\n3\r\n4");
+        assert!(
+            term.plain_text(false)
+                .unwrap()
+                .contains("0123456789\nabcde")
+        );
+        assert!(term.plain_text(true).unwrap().contains("0123456789abcde"));
+        let bottom = term.scrollbar().offset;
+        term.scroll_viewport(ScrollAction::Top);
+        assert_eq!(term.scrollbar().offset, 0);
+        term.scroll_viewport(ScrollAction::Delta(1));
+        assert_eq!(term.scrollbar().offset, 1);
+        term.scroll_viewport(ScrollAction::Bottom);
+        assert_eq!(term.scrollbar().offset, bottom);
     }
 }

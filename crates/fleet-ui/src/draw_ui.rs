@@ -1,11 +1,11 @@
 //! Frame building and UI rendering helpers (HUD, 2-line Filmstrip, Terminal Panes, Search Bar, Modals).
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use fleet_core::{
     BroadcastScope, ConnectionState, LauncherAction, PaneDiff, PaneLines, SessionId, TargetFilter,
-    ViewMode, ViewportDiff, compute_viewport_diff, group_identical_panes, query_launcher,
-    row_to_string,
+    ViewMode, ViewportDiff, group_identical_panes, query_launcher, row_to_string, snapshot_lines,
 };
 use fleet_transport::{HostKeyDecision, PtySize};
 use fleet_vt::{CellWidth, CursorStyle, RenderSnapshot};
@@ -173,7 +173,7 @@ impl FleetApp {
                                 session_id: sid,
                                 alias: s.host.alias.as_str(),
                                 hostname: s.host.hostname.as_str(),
-                                lines: snap.rows_data.iter().map(row_to_string).collect(),
+                                lines: snapshot_lines(snap),
                             })
                         })
                         .collect();
@@ -262,9 +262,9 @@ impl FleetApp {
             .collect();
 
         // Unified fleet-wide viewport diff across connected, non-scrolled sessions (up to 64)
-        let mut diff_map: HashMap<SessionId, PaneDiff> = HashMap::new();
-        let mut any_diff_rows = false;
-        let mut any_tie_fallback = false;
+        let mut diff: Arc<ViewportDiff> = Arc::default();
+        // Where to find a session in `diff.per_pane`.
+        let mut diff_pos: HashMap<SessionId, usize> = HashMap::new();
         self.visible_outlier_ids.clear();
         self.pane_diff_counts.clear();
 
@@ -273,7 +273,6 @@ impl FleetApp {
                 .iter()
                 .filter_map(|(p, s)| s.as_ref().map(|sn| (p.session_id, sn)))
                 .collect();
-            let mut owned_extra: Vec<(SessionId, RenderSnapshot)> = Vec::new();
             let mut diff_ids = Vec::new();
 
             // Prioritize visible panes first so later grid pages always participate in the 64-pane diff cap
@@ -301,53 +300,20 @@ impl FleetApp {
                 {
                     continue;
                 }
-                if visible_snaps.contains_key(&s.id) {
-                    diff_ids.push(s.id);
-                } else if let Some(snap) = s.snapshot() {
-                    diff_ids.push(s.id);
-                    owned_extra.push((s.id, snap));
-                }
+                diff_ids.push(s.id);
             }
-            let extra_map: HashMap<SessionId, &RenderSnapshot> =
-                owned_extra.iter().map(|(id, sn)| (*id, sn)).collect();
 
             if diff_ids.len() > 1 {
-                let lines_input: Vec<PaneLines<'_>> = diff_ids
-                    .iter()
-                    .filter_map(|&sid| {
-                        let s = self.fleet.session(sid)?;
-                        let snap = visible_snaps.get(&sid).or_else(|| extra_map.get(&sid))?;
-                        Some(PaneLines {
-                            session_id: sid,
-                            alias: s.host.alias.as_str(),
-                            hostname: s.host.hostname.as_str(),
-                            lines: snap.rows_data.iter().map(row_to_string).collect(),
-                        })
-                    })
-                    .collect();
-                let vp = compute_viewport_diff(
-                    &lines_input,
-                    self.fleet.focused,
-                    self.fleet.normalize_diff,
-                );
-                any_diff_rows = vp.any_diff_rows;
-                any_tie_fallback = vp.any_tie_fallback;
-                self.visible_outlier_ids = vp.outlier_ids;
-                for (sid, pd) in diff_ids.into_iter().zip(vp.per_pane) {
+                diff = self.differ.update(&self.fleet, &diff_ids, &visible_snaps);
+                self.visible_outlier_ids = diff.outlier_ids.clone();
+                for (i, (&sid, pd)) in diff_ids.iter().zip(&diff.per_pane).enumerate() {
                     if pd.diff_row_count > 0 {
                         self.pane_diff_counts.insert(sid, pd.diff_row_count);
                     }
-                    diff_map.insert(sid, pd);
+                    diff_pos.insert(sid, i);
                 }
             }
         }
-
-        let vp_summary = ViewportDiff {
-            per_pane: Vec::new(),
-            outlier_ids: self.visible_outlier_ids.clone(),
-            any_diff_rows,
-            any_tie_fallback,
-        };
 
         self.update_window_title();
 
@@ -365,7 +331,7 @@ impl FleetApp {
         self.launcher_row_hits.clear();
         self.launcher_modal_rect = None;
 
-        self.draw_hud(&layout, w, &targets, &vp_summary, modal_open, hover_delta);
+        self.draw_hud(&layout, w, &targets, &diff, modal_open, hover_delta);
         if let Some(strip) = layout.filmstrip {
             self.draw_filmstrip(strip, &targets, modal_open, hover_delta);
         }
@@ -377,14 +343,17 @@ impl FleetApp {
             row_spans: Vec::new(),
         };
         for (pane, snap_opt) in &pane_snaps {
-            let pdiff = diff_map.get(&pane.session_id).unwrap_or(&empty_diff);
+            let pdiff = diff_pos
+                .get(&pane.session_id)
+                .and_then(|&i| diff.per_pane.get(i))
+                .unwrap_or(&empty_diff);
             self.draw_pane(
                 *pane,
                 snap_opt.as_ref(),
                 pdiff,
                 &targets,
-                any_diff_rows,
-                any_tie_fallback,
+                diff.any_diff_rows,
+                diff.any_tie_fallback,
                 cw,
                 ch,
             );

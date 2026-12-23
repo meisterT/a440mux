@@ -136,6 +136,8 @@ pub struct RenderSnapshot {
     pub cols: u16,
     pub rows: u16,
     pub dirty: DirtyState,
+    /// [`Terminal::view_revision`] at the time of the snapshot.
+    pub view_revision: u64,
     pub default_fg: Rgb,
     pub default_bg: Rgb,
     pub cursor: CursorSnapshot,
@@ -204,6 +206,8 @@ pub struct Terminal {
     default_cursor: Rgb,
     ansi16: Option<[Rgb; 16]>,
     max_scrollback: usize,
+    text_revision: u64,
+    view_revision: u64,
 }
 
 // SAFETY: A Terminal exclusively owns its opaque libghostty-vt handles and all mutating
@@ -305,6 +309,8 @@ impl Terminal {
             default_cursor,
             ansi16: None,
             max_scrollback,
+            text_revision: 0,
+            view_revision: 0,
         };
         term.set_default_colors(default_fg, default_bg, default_cursor)?;
         Ok(term)
@@ -362,7 +368,23 @@ impl Terminal {
         self.vt_write(data);
     }
 
+    fn note_text_change(&mut self) {
+        self.text_revision += 1;
+        self.view_revision += 1;
+    }
+
+    /// Goes up whenever the text of the screen or the scrollback may have changed.
+    pub fn text_revision(&self) -> u64 {
+        self.text_revision
+    }
+
+    /// Goes up whenever the visible text may have changed, which includes scrolling.
+    pub fn view_revision(&self) -> u64 {
+        self.view_revision
+    }
+
     fn vt_write(&mut self, data: &[u8]) {
+        self.note_text_change();
         // SAFETY: `self.raw` is live and `data` is only read during the call.
         unsafe { sys::ghostty_terminal_vt_write(self.raw, data.as_ptr(), data.len()) }
     }
@@ -410,6 +432,7 @@ impl Terminal {
         cell_width_px: u32,
         cell_height_px: u32,
     ) -> Result<(), VtError> {
+        self.note_text_change();
         unsafe {
             check(sys::terminal_resize(
                 self.raw,
@@ -423,6 +446,7 @@ impl Terminal {
     }
 
     pub fn reset(&mut self) {
+        self.note_text_change();
         unsafe {
             sys::ghostty_terminal_reset(self.raw);
             (*self.pty_replies).clear();
@@ -453,8 +477,12 @@ impl Terminal {
                 value: sys::GhosttyTerminalScrollViewportValue { row },
             },
         };
+        let before = self.scrollbar();
         unsafe {
             sys::terminal_scroll_viewport(self.raw, behavior);
+        }
+        if self.scrollbar() != before {
+            self.view_revision += 1;
         }
     }
 
@@ -814,6 +842,7 @@ impl Terminal {
                 cols,
                 rows,
                 dirty,
+                view_revision: self.view_revision,
                 default_fg,
                 default_bg,
                 cursor: CursorSnapshot {
@@ -910,6 +939,21 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revisions_tell_text_changes_from_scrolling() {
+        let mut term = Terminal::new(20, 4, 100).unwrap();
+        term.write_bytes(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let (text, view) = (term.text_revision(), term.view_revision());
+        term.scroll_viewport(ScrollAction::Bottom);
+        assert_eq!(term.view_revision(), view, "was at the bottom already");
+        term.scroll_viewport(ScrollAction::Top);
+        assert_eq!(term.text_revision(), text);
+        assert_ne!(term.view_revision(), view);
+        assert_eq!(term.snapshot().unwrap().view_revision, term.view_revision());
+        term.write_bytes(b"x");
+        assert_ne!(term.text_revision(), text);
+    }
 
     #[test]
     fn parses_truecolor_and_styles() {

@@ -1,7 +1,7 @@
 pub mod diff;
 pub mod launcher;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,8 +12,9 @@ use fleet_vt::{CommandPhase, RenderSnapshot, Terminal};
 use thiserror::Error;
 
 pub use diff::{
-    PaneDiff, PaneGroup, PaneLines, ViewportDiff, compute_viewport_diff, diff_token_columns,
-    group_identical_panes, normalize_host_noise, normalize_output, row_to_string,
+    PaneDiff, PaneGroup, PaneLines, ViewportDiff, ViewportDiffer, compute_viewport_diff,
+    diff_token_columns, group_identical_panes, normalize_host_noise, normalize_output,
+    row_to_string, snapshot_lines,
 };
 pub use launcher::{LauncherAction, LauncherItem, fuzzy_score, glob_match, query_launcher};
 
@@ -85,7 +86,8 @@ pub struct SearchMatch {
     pub session_id: SessionId,
     pub host_alias: String,
     pub match_count: usize,
-    pub matching_lines: Vec<(usize, String)>,
+    /// Indices of the lines with a match, counted from the top of the scrollback.
+    pub matching_lines: Vec<usize>,
 }
 
 /// Shared mutable state updated by the background transport reader task.
@@ -224,6 +226,14 @@ pub struct FleetManager {
     max_scrollback: usize,
     next_session_id: usize,
     output_version: Arc<AtomicU64>,
+    search_texts: HashMap<SessionId, SearchText>,
+}
+
+/// The lowercase text of a session, kept while a search is open.
+#[derive(Default)]
+struct SearchText {
+    revision: u64,
+    lower: String,
 }
 
 impl FleetManager {
@@ -273,6 +283,7 @@ impl FleetManager {
             max_scrollback,
             next_session_id,
             output_version: Arc::new(AtomicU64::new(1)),
+            search_texts: HashMap::new(),
         })
     }
 
@@ -709,7 +720,7 @@ impl FleetManager {
                             session_id: s.id,
                             alias: &s.host.alias,
                             hostname: &s.host.hostname,
-                            lines: snap.rows_data.iter().map(row_to_string).collect(),
+                            lines: snapshot_lines(&snap),
                         })
                     })
                     .collect();
@@ -773,34 +784,80 @@ impl FleetManager {
         }
     }
 
-    pub fn search_scrollback(&self, query: &str) -> Vec<SearchMatch> {
+    /// Find lines that contain `query`, ignoring case. The text of all sessions stays in memory
+    /// until [`end_search`](Self::end_search), so that further searches are quick.
+    pub fn search_scrollback(&mut self, query: &str) -> Vec<SearchMatch> {
         let q = query.trim().to_ascii_lowercase();
         if q.is_empty() {
             return Vec::new();
         }
+        self.refresh_search_texts();
         let mut results = Vec::new();
         for session in &self.sessions {
-            let text = session.plain_text(false);
-            let mut lines = Vec::new();
-            let mut count = 0usize;
-            for (line_idx, line) in text.lines().enumerate() {
-                let lower = line.to_ascii_lowercase();
-                let c = lower.matches(&q).count();
+            let Some(text) = self.search_texts.get(&session.id) else {
+                continue;
+            };
+            let mut matching_lines = Vec::new();
+            let mut match_count = 0usize;
+            for (line_idx, line) in text.lower.lines().enumerate() {
+                let c = line.matches(&q).count();
                 if c > 0 {
-                    count += c;
-                    lines.push((line_idx, line.to_string()));
+                    match_count += c;
+                    matching_lines.push(line_idx);
                 }
             }
-            if count > 0 {
+            if match_count > 0 {
                 results.push(SearchMatch {
                     session_id: session.id,
                     host_alias: session.host.alias.clone(),
-                    match_count: count,
-                    matching_lines: lines,
+                    match_count,
+                    matching_lines,
                 });
             }
         }
         results
+    }
+
+    /// Free the memory that searching used.
+    pub fn end_search(&mut self) {
+        self.search_texts = HashMap::new();
+    }
+
+    /// Read the sessions with new output again. That is slow for a long scrollback, so do it on
+    /// several threads.
+    fn refresh_search_texts(&mut self) {
+        let sessions = &self.sessions;
+        self.search_texts
+            .retain(|id, _| sessions.iter().any(|s| s.id == *id));
+        let texts = &self.search_texts;
+        let outdated: Vec<&FleetSession> = sessions
+            .iter()
+            .filter(|s| {
+                let revision = s.inner.lock().unwrap().terminal.text_revision();
+                texts.get(&s.id).is_none_or(|t| t.revision != revision)
+            })
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let per_thread = outdated.len().div_ceil(threads).max(1);
+        let read = |s: &&FleetSession| {
+            let inner = s.inner.lock().unwrap();
+            let revision = inner.terminal.text_revision();
+            let mut lower = inner.terminal.plain_text(false).unwrap_or_default();
+            drop(inner);
+            lower.make_ascii_lowercase();
+            (s.id, SearchText { revision, lower })
+        };
+        let fresh: Vec<(SessionId, SearchText)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = outdated
+                .chunks(per_thread)
+                .map(|chunk| scope.spawn(move || chunk.iter().map(read).collect::<Vec<_>>()))
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().expect("search thread panicked"))
+                .collect()
+        });
+        self.search_texts.extend(fresh);
     }
 }
 

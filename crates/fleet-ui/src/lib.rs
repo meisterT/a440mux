@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use fleet_core::{
     BroadcastScope, ConnectionState, FleetManager, LauncherAction, SessionId, TargetFilter,
-    ViewMode, query_launcher, row_to_string,
+    ViewMode, ViewportDiffer, query_launcher, row_to_string,
 };
 use fleet_inventory::SshConfigInventory;
 use fleet_transport::{HostKeyChallenge, HostKeyDecision};
@@ -164,6 +164,7 @@ pub struct FleetApp {
     pub(crate) hud_buttons: Vec<HudButton>,
     pub(crate) launcher_modal_rect: Option<Rect>,
     pub(crate) launcher_row_hits: Vec<(Rect, LauncherAction)>,
+    pub(crate) differ: ViewportDiffer,
     pub(crate) visible_outlier_ids: BTreeSet<SessionId>,
     pub(crate) pane_diff_counts: HashMap<SessionId, usize>,
     pub(crate) merged_groups: HashMap<SessionId, Vec<SessionId>>,
@@ -273,6 +274,7 @@ impl FleetApp {
             hud_buttons: Vec::new(),
             launcher_modal_rect: None,
             launcher_row_hits: Vec::new(),
+            differ: ViewportDiffer::default(),
             visible_outlier_ids: BTreeSet::new(),
             pane_diff_counts: HashMap::new(),
             merged_groups: HashMap::new(),
@@ -376,7 +378,7 @@ impl FleetApp {
                 let sid = m.session_id;
                 m.matching_lines
                     .into_iter()
-                    .map(move |(line_idx, _)| (sid, line_idx))
+                    .map(move |line_idx| (sid, line_idx))
             })
             .collect();
         if reset_cursor || self.search_idx >= self.search_hits.len() {
@@ -425,6 +427,9 @@ impl FleetApp {
         }
         if self.pending_challenges.is_empty() {
             self.challenge_shown_at = None;
+        }
+        if self.input_focus != InputFocus::SearchBar {
+            self.fleet.end_search();
         }
         if let Some((ts, _)) = &self.status_toast
             && ts.elapsed() >= Duration::from_secs(3)

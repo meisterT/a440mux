@@ -1,12 +1,12 @@
 //! Viewport output normalization and word-level inline diffing across fleet panes.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use fleet_vt::{CellWidth, RenderedRow};
+use fleet_vt::{CellWidth, RenderSnapshot, RenderedRow};
 use regex::Regex;
 
-use crate::SessionId;
+use crate::{FleetManager, SessionId};
 
 static RE_ISO_TS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
@@ -38,27 +38,61 @@ fn is_host_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
-fn contains_token_bounded(text: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    let bytes = text.as_bytes();
-    let nlen = needle.len();
-    let mut start = 0;
-    while let Some(rel) = text[start..].find(needle) {
-        let idx = start + rel;
-        let end = idx + nlen;
-        let left_ok = idx == 0 || !is_host_token_char(bytes[idx - 1]);
-        let right_ok = end == bytes.len() || !is_host_token_char(bytes[end]);
-        if left_ok && right_ok {
-            return true;
+/// Finds host names in lines, looking for all of them at once.
+struct HostNameIndex<'a> {
+    /// The names by the token they start with, like `web-01` for `web-01.example.org`.
+    by_first_token: HashMap<&'a str, Vec<&'a str>>,
+    /// Bit `n` is set if there is a first token of length `n` (or more, for the last bit).
+    token_lengths: u64,
+}
+
+impl<'a> HostNameIndex<'a> {
+    fn new(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut index = Self {
+            by_first_token: HashMap::new(),
+            token_lengths: 0,
+        };
+        for name in names {
+            // Host names and addresses start with a token character, except for things like `::1`.
+            let end = name.bytes().take_while(|&b| is_host_token_char(b)).count();
+            if !name.is_empty() {
+                let same_start = index.by_first_token.entry(&name[..end]).or_default();
+                if !same_start.contains(&name) {
+                    same_start.push(name);
+                    index.token_lengths |= Self::length_bit(end);
+                }
+            }
         }
-        start = idx + 1;
-        while start < bytes.len() && !text.is_char_boundary(start) {
-            start += 1;
+        index
+    }
+
+    fn length_bit(len: usize) -> u64 {
+        1 << len.min(63)
+    }
+
+    /// Call `found` for each name in `line` that is not just a part of a longer token. The same
+    /// name may come up more than once.
+    fn find_in(&self, line: &str, mut found: impl FnMut(&'a str)) {
+        let bytes = line.as_bytes();
+        let ends_token = |end: usize| end == bytes.len() || !is_host_token_char(bytes[end]);
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let len = bytes[pos..]
+                .iter()
+                .take_while(|&&b| is_host_token_char(b))
+                .count();
+            if self.token_lengths & Self::length_bit(len) != 0 && line.is_char_boundary(pos) {
+                let names = self.by_first_token.get(&line[pos..pos + len]);
+                for name in names.into_iter().flatten() {
+                    if line[pos..].starts_with(name) && ends_token(pos + name.len()) {
+                        found(name);
+                    }
+                }
+            }
+            // A name without a leading token, which is listed under "", can also follow one.
+            pos += len.max(1);
         }
     }
-    false
 }
 
 fn replace_token_bounded(text: &str, needle: &str, replacement: &str) -> String {
@@ -199,7 +233,12 @@ pub struct PaneLines<'a> {
     pub session_id: SessionId,
     pub alias: &'a str,
     pub hostname: &'a str,
-    pub lines: Vec<String>,
+    pub lines: Arc<Vec<String>>,
+}
+
+/// The visible lines of a snapshot.
+pub fn snapshot_lines(snapshot: &RenderSnapshot) -> Arc<Vec<String>> {
+    Arc::new(snapshot.rows_data.iter().map(row_to_string).collect())
 }
 
 /// Per-pane diff breakdown (number of differing rows + per-row differing column spans).
@@ -233,45 +272,48 @@ fn normalize_pane_lines<'a>(
     panes: &'a [PaneLines<'a>],
     normalize: bool,
 ) -> Vec<Vec<(&'a str, String)>> {
+    if !normalize {
+        let unchanged = |l: &'a String| (l.trim_end(), l.trim_end().to_string());
+        return panes
+            .iter()
+            .map(|p| p.lines.iter().map(unchanged).collect())
+            .collect();
+    }
     let max_r = panes.iter().map(|p| p.lines.len()).max().unwrap_or(0);
     let mut norm_panes: Vec<Vec<(&'a str, String)>> = panes
         .iter()
         .map(|p| Vec::with_capacity(p.lines.len()))
         .collect();
+    let index = HostNameIndex::new(panes.iter().flat_map(|p| [p.alias, p.hostname]));
+    // Which panes mention a name in the current row.
+    let mut mentions: HashMap<&str, Vec<usize>> = HashMap::new();
 
     for r_idx in 0..max_r {
+        mentions.values_mut().for_each(Vec::clear);
+        for (p_idx, p) in panes.iter().enumerate() {
+            if let Some(raw) = p.lines.get(r_idx) {
+                index.find_in(raw, |name| {
+                    let by = mentions.entry(name).or_default();
+                    if by.last() != Some(&p_idx) {
+                        by.push(p_idx);
+                    }
+                });
+            }
+        }
+        let mentioned_by_other = |name: &str, is_other: &dyn Fn(&PaneLines<'_>) -> bool| {
+            let by = mentions.get(name).map_or(&[][..], Vec::as_slice);
+            by.iter().any(|&o| is_other(&panes[o]))
+        };
         for (p_idx, p) in panes.iter().enumerate() {
             let Some(raw) = p.lines.get(r_idx) else {
                 continue;
             };
             let trimmed = raw.trim_end();
-            let norm = if normalize {
-                let alias_shared = !p.alias.is_empty()
-                    && panes.iter().enumerate().any(|(oi, other)| {
-                        oi != p_idx
-                            && other.alias != p.alias
-                            && other
-                                .lines
-                                .get(r_idx)
-                                .map(|l| contains_token_bounded(l, p.alias))
-                                .unwrap_or(false)
-                    });
-                let host_shared = !p.hostname.is_empty()
-                    && panes.iter().enumerate().any(|(oi, other)| {
-                        oi != p_idx
-                            && other.hostname != p.hostname
-                            && other
-                                .lines
-                                .get(r_idx)
-                                .map(|l| contains_token_bounded(l, p.hostname))
-                                .unwrap_or(false)
-                    });
-                let eff_alias = if alias_shared { "" } else { p.alias };
-                let eff_host = if host_shared { "" } else { p.hostname };
-                normalize_host_noise(trimmed, eff_alias, eff_host)
-            } else {
-                trimmed.to_string()
-            };
+            let alias_shared = mentioned_by_other(p.alias, &|other| other.alias != p.alias);
+            let host_shared = mentioned_by_other(p.hostname, &|other| other.hostname != p.hostname);
+            let eff_alias = if alias_shared { "" } else { p.alias };
+            let eff_host = if host_shared { "" } else { p.hostname };
+            let norm = normalize_host_noise(trimmed, eff_alias, eff_host);
             norm_panes[p_idx].push((trimmed, norm));
         }
     }
@@ -320,6 +362,86 @@ pub fn group_identical_panes(
             }
         })
         .collect()
+}
+
+/// What a [`ViewportDiffer`] result was made from.
+#[derive(PartialEq, Eq)]
+struct DiffInputs {
+    /// Each session with its [`fleet_vt::Terminal::view_revision`].
+    sessions: Vec<(SessionId, u64)>,
+    focused: Option<SessionId>,
+    normalize: bool,
+}
+
+/// Runs [`compute_viewport_diff`] on live sessions, but only for what changed since last time.
+#[derive(Default)]
+pub struct ViewportDiffer {
+    lines: HashMap<SessionId, (u64, Arc<Vec<String>>)>,
+    last: Option<(DiffInputs, Arc<ViewportDiff>)>,
+}
+
+impl ViewportDiffer {
+    /// Compare the sessions `ids`. For those that are in `snapshots` the snapshot is used, to match
+    /// what is on screen. `per_pane` of the result is in the order of `ids`.
+    pub fn update(
+        &mut self,
+        fleet: &FleetManager,
+        ids: &[SessionId],
+        snapshots: &HashMap<SessionId, &RenderSnapshot>,
+    ) -> Arc<ViewportDiff> {
+        self.lines.retain(|id, _| ids.contains(id));
+        for &id in ids {
+            let cached = self.lines.get(&id).map(|(revision, _)| *revision);
+            let fresh = match snapshots.get(&id) {
+                Some(snap) if cached == Some(snap.view_revision) => continue,
+                Some(snap) => Some((snap.view_revision, snapshot_lines(snap))),
+                None => fleet.session(id).and_then(|s| {
+                    let mut inner = s.inner.lock().unwrap();
+                    if cached == Some(inner.terminal.view_revision()) {
+                        return None;
+                    }
+                    let snap = inner.terminal.snapshot().ok()?;
+                    drop(inner);
+                    Some((snap.view_revision, snapshot_lines(&snap)))
+                }),
+            };
+            if let Some(fresh) = fresh {
+                self.lines.insert(id, fresh);
+            }
+        }
+
+        let revision_of = |id: &SessionId| self.lines.get(id).map_or(0, |(revision, _)| *revision);
+        let inputs = DiffInputs {
+            sessions: ids.iter().map(|id| (*id, revision_of(id))).collect(),
+            focused: fleet.focused,
+            normalize: fleet.normalize_diff,
+        };
+        if let Some((last_inputs, result)) = &self.last
+            && *last_inputs == inputs
+        {
+            return Arc::clone(result);
+        }
+        let panes: Vec<PaneLines<'_>> = ids
+            .iter()
+            .map(|&id| {
+                let host = fleet.session(id).map(|s| &s.host);
+                PaneLines {
+                    session_id: id,
+                    alias: host.map_or("", |h| h.alias.as_str()),
+                    hostname: host.map_or("", |h| h.hostname.as_str()),
+                    lines: self
+                        .lines
+                        .get(&id)
+                        .map(|(_, l)| Arc::clone(l))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        let result = compute_viewport_diff(&panes, fleet.focused, fleet.normalize_diff);
+        let result = Arc::new(result);
+        self.last = Some((inputs, Arc::clone(&result)));
+        result
+    }
 }
 
 /// Compare visible terminal rows across panes using per-row majority baseline (with focused-pane
@@ -434,6 +556,54 @@ pub fn compute_viewport_diff(
 mod tests {
     use super::*;
 
+    /// The index must find exactly what searching for each name on its own finds.
+    #[test]
+    fn host_name_index_agrees_with_plain_search() {
+        let plain = |line: &str, name: &str| {
+            let is_token = |c: Option<char>| {
+                c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            };
+            line.match_indices(name).any(|(i, _)| {
+                !is_token(line[..i].chars().next_back())
+                    && !is_token(line[i + name.len()..].chars().next())
+            })
+        };
+        let names = [
+            "web-1",
+            "web-10",
+            "web-1.example.org",
+            "web",
+            "10.0.0.1",
+            "10.0.0.11",
+            "::1",
+            "[::1]",
+            "bücher",
+            "ü",
+            "",
+        ];
+        let index = HostNameIndex::new(names);
+        let lines = [
+            "web-1 web-10 web-1.example.org",
+            "xweb-1 web-1x web-1.example.orgx web-1.example",
+            "at 10.0.0.1:22, 10.0.0.11 and 110.0.0.1",
+            "listen [::1]:80 ::1 a::1 ::12",
+            "bücher.de ü übücher web-ü",
+            "",
+            "web",
+        ];
+        for line in lines {
+            let mut found = BTreeSet::new();
+            index.find_in(line, |n| {
+                found.insert(n);
+            });
+            let expected: BTreeSet<&str> = names
+                .into_iter()
+                .filter(|n| !n.is_empty() && plain(line, n))
+                .collect();
+            assert_eq!(found, expected, "{line:?}");
+        }
+    }
+
     #[test]
     fn normalizes_shell_prompts_and_short_hostnames() {
         let a = normalize_output("alice@laptop:~$ date", "localhost");
@@ -463,19 +633,19 @@ mod tests {
                 session_id: SessionId(0),
                 alias: "web-01",
                 hostname: "10.0.0.1",
-                lines: vec!["web-01 status=OK 2026-11-27T12:00:01Z".into()],
+                lines: Arc::new(vec!["web-01 status=OK 2026-11-27T12:00:01Z".into()]),
             },
             PaneLines {
                 session_id: SessionId(1),
                 alias: "web-02",
                 hostname: "10.0.0.2",
-                lines: vec!["web-02 status=OK 2026-11-27T12:00:02Z".into()],
+                lines: Arc::new(vec!["web-02 status=OK 2026-11-27T12:00:02Z".into()]),
             },
             PaneLines {
                 session_id: SessionId(2),
                 alias: "web-03",
                 hostname: "10.0.0.3",
-                lines: vec!["web-03 status=FAIL 2026-11-27T12:00:03Z".into()],
+                lines: Arc::new(vec!["web-03 status=FAIL 2026-11-27T12:00:03Z".into()]),
             },
         ];
         let diff = compute_viewport_diff(&panes, Some(SessionId(0)), true);
@@ -488,19 +658,19 @@ mod tests {
                 session_id: SessionId(0),
                 alias: "web-01",
                 hostname: "10.0.0.1",
-                lines: vec!["user@web-01:~$ grep web-01 /etc/hosts".into()],
+                lines: Arc::new(vec!["user@web-01:~$ grep web-01 /etc/hosts".into()]),
             },
             PaneLines {
                 session_id: SessionId(1),
                 alias: "web-02",
                 hostname: "10.0.0.2",
-                lines: vec!["user@web-02:~$ grep web-01 /etc/hosts".into()],
+                lines: Arc::new(vec!["user@web-02:~$ grep web-01 /etc/hosts".into()]),
             },
             PaneLines {
                 session_id: SessionId(2),
                 alias: "web-03",
                 hostname: "10.0.0.3",
-                lines: vec!["user@web-03:~$ grep web-01 /etc/hosts".into()],
+                lines: Arc::new(vec!["user@web-03:~$ grep web-01 /etc/hosts".into()]),
             },
         ];
         let shared_diff = compute_viewport_diff(&shared, Some(SessionId(0)), true);
@@ -513,13 +683,13 @@ mod tests {
                 session_id: SessionId(0),
                 alias: "web-01",
                 hostname: "10.0.0.1",
-                lines: vec!["alpha".into()],
+                lines: Arc::new(vec!["alpha".into()]),
             },
             PaneLines {
                 session_id: SessionId(1),
                 alias: "web-02",
                 hostname: "10.0.0.2",
-                lines: vec!["beta".into()],
+                lines: Arc::new(vec!["beta".into()]),
             },
         ];
         let tied_diff = compute_viewport_diff(&tied, None, true);
@@ -544,19 +714,19 @@ mod tests {
                 session_id: SessionId(0),
                 alias: "web-1",
                 hostname: "10.0.0.1",
-                lines: vec!["host=web-1 ok".into()],
+                lines: Arc::new(vec!["host=web-1 ok".into()]),
             },
             PaneLines {
                 session_id: SessionId(1),
                 alias: "web-10",
                 hostname: "10.0.0.10",
-                lines: vec!["host=web-10 ok".into()],
+                lines: Arc::new(vec!["host=web-10 ok".into()]),
             },
             PaneLines {
                 session_id: SessionId(2),
                 alias: "web-11",
                 hostname: "10.0.0.11",
-                lines: vec!["host=web-11 ok".into()],
+                lines: Arc::new(vec!["host=web-11 ok".into()]),
             },
         ];
         let fleet10_diff = compute_viewport_diff(&fleet10, Some(SessionId(0)), true);
@@ -575,7 +745,7 @@ mod tests {
                 session_id: SessionId(idx - 1),
                 alias: Box::leak(format!("worker-{idx}").into_boxed_str()),
                 hostname: "10.0.0.1",
-                lines,
+                lines: Arc::new(lines),
             }
         };
         let panes = vec![

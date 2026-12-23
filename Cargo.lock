@@ -1054,6 +1054,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "async-trait",
  "bytemuck",
  "clap",
  "cosmic-text",

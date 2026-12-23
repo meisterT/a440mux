@@ -47,6 +47,11 @@ impl LoginDialog {
         self.challenge.reply.is_closed()
     }
 
+    #[cfg(test)]
+    pub(crate) fn end_grace_period(&mut self) {
+        self.shown_at -= IGNORE_KEYS_FOR;
+    }
+
     /// Edit the fields. Returns what to do if the key asks for more than that.
     pub(crate) fn handle_key(
         &mut self,

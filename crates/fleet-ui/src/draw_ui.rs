@@ -67,10 +67,9 @@ impl FleetApp {
     }
 
     pub(crate) fn build_frame(&mut self) {
-        let Some(renderer) = &self.renderer else {
+        let Some((w, h)) = self.frame_size() else {
             return;
         };
-        let (w, h) = renderer.size();
         let cw = self.atlas.cell_width.max(1.0);
         let ch = self.atlas.cell_height.max(1.0);
 

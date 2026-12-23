@@ -1,5 +1,6 @@
 pub mod atlas;
 mod box_draw;
+mod clipboard;
 pub mod config;
 mod draw_ui;
 mod keymap;
@@ -31,6 +32,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::atlas::GlyphAtlas;
+use crate::clipboard::Clipboard;
 use crate::config::AppConfig;
 use crate::keymap::encode_key_for_session;
 use crate::layout::{FILMSTRIP_ROW_H, FrameLayout, PaneLayout, Rect};
@@ -162,9 +164,12 @@ pub struct FleetApp {
     pub(crate) grid_page: usize,
     pub(crate) inline_diff: bool,
     pub(crate) theme: Theme,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Clipboard,
     window: Option<Arc<Window>>,
     pub(crate) renderer: Option<GpuRenderer>,
+    /// Lets tests lay out and draw frames without a window.
+    #[cfg(test)]
+    test_size: Option<(f32, f32)>,
     scale_factor: f32,
     scroll_pixel_accum: f32,
     scroll_notch_accum: f32,
@@ -233,6 +238,7 @@ impl FleetApp {
         let proxy = event_loop.create_proxy();
 
         let mut app = Self::new(rt, fleet, persisted_cfg, overrides);
+        app.clipboard = Clipboard::system();
         app.host_key_rx = prompts
             .host_keys
             .map(|rx| forward_to_ui(&app.rt, rx, proxy.clone()));
@@ -279,9 +285,11 @@ impl FleetApp {
             grid_page: 0,
             inline_diff,
             theme,
-            clipboard: arboard::Clipboard::new().ok(),
+            clipboard: Clipboard::Unavailable,
             window: None,
             renderer: None,
+            #[cfg(test)]
+            test_size: None,
             scale_factor: 1.0,
             scroll_pixel_accum: 0.0,
             scroll_notch_accum: 0.0,
@@ -352,6 +360,14 @@ impl FleetApp {
             .unwrap_or(false)
     }
 
+    pub(crate) fn frame_size(&self) -> Option<(f32, f32)> {
+        #[cfg(test)]
+        if self.test_size.is_some() {
+            return self.test_size;
+        }
+        self.renderer.as_ref().map(|r| r.size())
+    }
+
     fn request_redraw(&mut self) {
         self.needs_redraw = true;
         if let Some(w) = &self.window {
@@ -363,6 +379,13 @@ impl FleetApp {
         self.status_toast = Some((Instant::now(), msg.into()));
     }
 
+    fn save_config(&self) {
+        // Tests must not touch the settings of whoever runs them.
+        if !cfg!(test) {
+            let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        }
+    }
+
     fn toggle_theme(&mut self) {
         self.theme = Theme::from_kind(self.theme.kind.toggle());
         apply_theme_to_fleet(&self.fleet, &self.theme);
@@ -370,14 +393,14 @@ impl FleetApp {
             ThemeKind::TokyoDark => "tokyo-dark".to_string(),
             ThemeKind::TokyoDay => "tokyo-day".to_string(),
         };
-        let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        self.save_config();
         self.show_toast(format!("Theme: {}", self.theme.kind.name()));
     }
 
     fn toggle_inline_diff(&mut self) {
         self.inline_diff = !self.inline_diff;
         self.app_cfg.inline_diff = self.inline_diff;
-        let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        self.save_config();
         self.show_toast(format!(
             "Inline Diff Highlight: {}",
             if self.inline_diff { "ON" } else { "OFF" }
@@ -388,7 +411,7 @@ impl FleetApp {
         self.fleet.normalize_diff = !self.fleet.normalize_diff;
         self.merge_dirty = true;
         self.app_cfg.normalize_diff = self.fleet.normalize_diff;
-        let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        self.save_config();
         self.show_toast(format!(
             "Diff Normalization: {}",
             if self.fleet.normalize_diff {
@@ -407,7 +430,7 @@ impl FleetApp {
         self.atlas = GlyphAtlas::new(clamped, self.scale_factor, self.app_cfg.font_family.clone());
         self.last_pane_dims.clear();
         self.app_cfg.font_size = clamped;
-        let _ = self.app_cfg.save_to(&AppConfig::default_path());
+        self.save_config();
     }
 
     fn rebuild_search_hits(&mut self, reset_cursor: bool) {
@@ -777,45 +800,26 @@ impl FleetApp {
     }
 
     fn read_clipboard_raw(&mut self) -> Option<String> {
-        match &mut self.clipboard {
-            Some(cb) => match cb.get_text() {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    self.show_toast(format!("Paste failed: {e}"));
-                    None
-                }
-            },
-            None => {
-                self.show_toast("Clipboard unavailable");
+        match self.clipboard.get() {
+            Ok(text) => Some(text),
+            Err(msg) => {
+                self.show_toast(msg);
                 None
             }
         }
     }
 
     fn read_primary_or_clipboard(&mut self) -> Option<String> {
-        #[cfg(target_os = "linux")]
-        {
-            use arboard::{GetExtLinux, LinuxClipboardKind};
-            if let Some(cb) = &mut self.clipboard
-                && let Ok(t) = cb.get().clipboard(LinuxClipboardKind::Primary).text()
-                && !t.is_empty()
-            {
-                return Some(t);
-            }
-        }
-        self.read_clipboard_raw()
+        self.clipboard
+            .get_primary()
+            .or_else(|| self.read_clipboard_raw())
     }
 
     fn sync_selection_to_primary(&mut self) {
-        #[cfg(target_os = "linux")]
+        if let Some(sel) = self.selection
+            && let Some(text) = self.extract_selection_text(sel)
         {
-            use arboard::{LinuxClipboardKind, SetExtLinux};
-            if let Some(sel) = self.selection
-                && let Some(text) = self.extract_selection_text(sel)
-                && let Some(cb) = &mut self.clipboard
-            {
-                let _ = cb.set().clipboard(LinuxClipboardKind::Primary).text(text);
-            }
+            self.clipboard.set_primary(text);
         }
     }
 
@@ -1220,12 +1224,9 @@ impl FleetApp {
     }
 
     fn write_clipboard(&mut self, text: String, ok_msg: impl Into<String>) {
-        match &mut self.clipboard {
-            Some(cb) => match cb.set_text(text) {
-                Ok(()) => self.show_toast(ok_msg),
-                Err(e) => self.show_toast(format!("Copy failed: {e}")),
-            },
-            None => self.show_toast("Clipboard unavailable"),
+        match self.clipboard.set(text) {
+            Ok(()) => self.show_toast(ok_msg),
+            Err(msg) => self.show_toast(msg),
         }
     }
 
@@ -1990,3 +1991,6 @@ fn apply_theme_to_fleet(fleet: &FleetManager, theme: &Theme) {
         let _ = guard.terminal.set_ansi_palette_16(theme.ansi16);
     }
 }
+
+#[cfg(test)]
+mod tests;

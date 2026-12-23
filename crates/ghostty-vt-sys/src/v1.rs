@@ -102,6 +102,9 @@ pub const GHOSTTY_FORMATTER_OPT_TRIM: GhosttyFormatterOption = 3;
 pub const GHOSTTY_FORMATTER_OPT_SELECTION: GhosttyFormatterOption = 4;
 pub const GHOSTTY_FORMATTER_OPT_EXTRAS: GhosttyFormatterOption = 5;
 
+pub const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: c_int = 3;
+pub const GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED: c_int = 4;
+
 unsafe extern "C" {
     pub fn ghostty_terminal_new(
         allocator: *const GhosttyAllocator,
@@ -142,6 +145,32 @@ unsafe extern "C" {
     pub fn ghostty_key_event_set_unshifted_codepoint(
         event: GhosttyKeyEvent,
         codepoint: u32,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_encoder_set(
+        encoder: GhosttyMouseEncoder,
+        option: c_int,
+        value: *const c_void,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_encoder_set_from_terminal(
+        encoder: GhosttyMouseEncoder,
+        terminal: GhosttyTerminal,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_event_set_action(
+        event: GhosttyMouseEvent,
+        action: GhosttyMouseAction,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_event_set_button(
+        event: GhosttyMouseEvent,
+        button: GhosttyMouseButton,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_event_clear_button(event: GhosttyMouseEvent) -> GhosttyResult;
+    pub fn ghostty_mouse_event_set_mods(
+        event: GhosttyMouseEvent,
+        mods: GhosttyMods,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_event_set_position(
+        event: GhosttyMouseEvent,
+        position: GhosttyMousePosition,
     ) -> GhosttyResult;
 }
 
@@ -370,6 +399,62 @@ pub unsafe fn key_event_set(event: GhosttyKeyEvent, input: &KeyInput) -> Ghostty
         }
     }
     GHOSTTY_SUCCESS
+}
+
+/// Copy the terminal's mouse modes, the screen size and the button state into the encoder.
+///
+/// # Safety
+/// Both handles must be live.
+pub unsafe fn mouse_encoder_sync(
+    encoder: GhosttyMouseEncoder,
+    terminal: GhosttyTerminal,
+    size: &GhosttyMouseEncoderSize,
+    button_held: bool,
+) -> GhosttyResult {
+    unsafe {
+        for res in [
+            ghostty_mouse_encoder_set_from_terminal(encoder, terminal),
+            ghostty_mouse_encoder_set(
+                encoder,
+                GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+                (size as *const GhosttyMouseEncoderSize).cast(),
+            ),
+            ghostty_mouse_encoder_set(
+                encoder,
+                GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+                (&button_held as *const bool).cast(),
+            ),
+        ] {
+            if res != GHOSTTY_SUCCESS {
+                return res;
+            }
+        }
+        GHOSTTY_SUCCESS
+    }
+}
+
+/// Describe a mouse event.
+///
+/// # Safety
+/// `event` must be a live mouse event handle.
+pub unsafe fn mouse_event_set(event: GhosttyMouseEvent, input: &MouseInput) -> GhosttyResult {
+    unsafe {
+        let button = match input.button {
+            Some(button) => ghostty_mouse_event_set_button(event, button),
+            None => ghostty_mouse_event_clear_button(event),
+        };
+        for res in [
+            button,
+            ghostty_mouse_event_set_action(event, input.action),
+            ghostty_mouse_event_set_mods(event, input.mods),
+            ghostty_mouse_event_set_position(event, input.position),
+        ] {
+            if res != GHOSTTY_SUCCESS {
+                return res;
+            }
+        }
+        GHOSTTY_SUCCESS
+    }
 }
 
 #[cfg(test)]

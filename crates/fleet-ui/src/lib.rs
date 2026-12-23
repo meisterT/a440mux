@@ -5,6 +5,7 @@ mod draw_ui;
 mod keymap;
 pub mod layout;
 mod login_dialog;
+mod mouse;
 pub mod renderer;
 mod text_input;
 pub mod theme;
@@ -23,7 +24,7 @@ use fleet_vt::CellWidth;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -34,6 +35,7 @@ use crate::config::AppConfig;
 use crate::keymap::encode_key_for_session;
 use crate::layout::{FILMSTRIP_ROW_H, FrameLayout, PaneLayout, Rect};
 use crate::login_dialog::{LoginAction, LoginDialog};
+use crate::mouse::MouseGrab;
 use crate::renderer::{DrawList, GpuRenderer};
 use crate::text_input::TextInput;
 use crate::theme::{Theme, ThemeKind};
@@ -165,6 +167,8 @@ pub struct FleetApp {
     pub(crate) renderer: Option<GpuRenderer>,
     scale_factor: f32,
     scroll_pixel_accum: f32,
+    scroll_notch_accum: f32,
+    scroll_line_accum: f32,
     pub(crate) atlas: GlyphAtlas,
     pub(crate) draw_list: DrawList,
     pub(crate) last_layout: Option<FrameLayout>,
@@ -172,6 +176,7 @@ pub struct FleetApp {
     modifiers: ModifiersState,
     pub(crate) cursor_pos: (f32, f32),
     pub(crate) selection: Option<SelectionState>,
+    mouse_grab: Option<MouseGrab>,
     pub(crate) input_focus: InputFocus,
     pub(crate) search_input: TextInput,
     pub(crate) search_hits: Vec<(SessionId, usize)>,
@@ -279,6 +284,8 @@ impl FleetApp {
             renderer: None,
             scale_factor: 1.0,
             scroll_pixel_accum: 0.0,
+            scroll_notch_accum: 0.0,
+            scroll_line_accum: 0.0,
             atlas: GlyphAtlas::new(font_size, 1.0, font_family),
             draw_list: DrawList::new(),
             last_layout: None,
@@ -286,6 +293,7 @@ impl FleetApp {
             modifiers: ModifiersState::empty(),
             cursor_pos: (0.0, 0.0),
             selection: None,
+            mouse_grab: None,
             input_focus: InputFocus::Terminal,
             search_input: TextInput::default(),
             search_hits: Vec::new(),
@@ -1490,7 +1498,9 @@ impl FleetApp {
                             icon = CursorIcon::Pointer;
                             break;
                         } else if pane.content.contains(mx, my) {
-                            icon = CursorIcon::Text;
+                            if self.mouse_program().is_none() {
+                                icon = CursorIcon::Text;
+                            }
                             break;
                         }
                     }
@@ -1748,7 +1758,7 @@ impl FleetApp {
                             return;
                         }
                         self.last_click = Some((now, id));
-                    } else if pane.content.contains(mx, my) {
+                    } else if pane.content.contains(mx, my) && !self.grab_mouse(MouseButton::Left) {
                         let cell = self.pixel_to_cell(pane, mx, my);
                         let now = Instant::now();
                         let streak = match self.content_click {
@@ -1835,189 +1845,13 @@ impl ApplicationHandler<UserEvent> for FleetApp {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 let inv = 1.0 / self.scale_factor.max(1.0);
-                self.cursor_pos = (position.x as f32 * inv, position.y as f32 * inv);
-                if let Some(sel) = self.selection
-                    && sel.dragging
-                    && let Some(layout) = &self.last_layout
-                    && let Some(pane) = layout.panes.iter().find(|p| p.session_id == sel.session_id)
-                {
-                    let cell = self.pixel_to_cell(pane, self.cursor_pos.0, self.cursor_pos.1);
-                    if let Some(s) = &mut self.selection {
-                        s.head = cell;
-                        if s.head != s.anchor {
-                            s.active = true;
-                        }
-                    }
-                    self.request_redraw();
-                }
-                self.update_hover_and_cursor();
+                self.mouse_moved(position.x as f32 * inv, position.y as f32 * inv);
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                self.handle_click();
-                self.request_redraw();
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Middle,
-                ..
-            } => {
-                if !self.is_modal_open() && self.input_focus == InputFocus::Terminal {
-                    let (mx, my) = self.cursor_pos;
-                    if let Some(id) = self.last_layout.as_ref().and_then(|l| {
-                        l.panes
-                            .iter()
-                            .find(|p| p.content.contains(mx, my))
-                            .map(|p| p.session_id)
-                    }) {
-                        self.fleet.focused = Some(id);
-                        self.paste_clipboard_to_targets(&[id], true);
-                        self.request_redraw();
-                    }
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if let Some(sel) = &mut self.selection
-                    && sel.dragging
-                {
-                    sel.dragging = false;
-                    if !sel.active {
-                        self.selection = None;
-                    } else {
-                        self.sync_selection_to_primary();
-                    }
-                    self.request_redraw();
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let lines: isize = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => {
-                        self.scroll_pixel_accum = 0.0;
-                        -(y.round() as isize) * 3
-                    }
-                    MouseScrollDelta::PixelDelta(p) => {
-                        self.scroll_pixel_accum += p.y as f32 / self.scale_factor.max(1.0);
-                        let step = 12.0;
-                        let ticks = (self.scroll_pixel_accum / step).trunc() as isize;
-                        self.scroll_pixel_accum -= ticks as f32 * step;
-                        -ticks
-                    }
-                };
-                if lines == 0 {
-                    return;
-                }
-                let (mx, my) = self.cursor_pos;
-                if !self.pending_challenges.is_empty()
-                    || self.login_dialog.is_some()
-                    || self.show_help
-                {
-                    return;
-                }
-                if self.input_focus == InputFocus::Launcher {
-                    if self
-                        .launcher_modal_rect
-                        .map(|r| r.contains(mx, my))
-                        .unwrap_or(false)
-                    {
-                        let items_len =
-                            query_launcher(&self.fleet, &self.launcher_input.text).len();
-                        if items_len > 0 {
-                            let step = lines.unsigned_abs().min(3);
-                            self.launcher_selected = if lines < 0 {
-                                self.launcher_selected.saturating_sub(step)
-                            } else {
-                                (self.launcher_selected + step).min(items_len - 1)
-                            };
-                            self.request_redraw();
-                        }
-                    }
-                    return;
-                }
-                if let Some(strip) = self.last_layout.as_ref().and_then(|l| l.filmstrip)
-                    && strip.contains(mx, my)
-                {
-                    let visible_rows =
-                        ((strip.h - 12.0) / FILMSTRIP_ROW_H).floor().max(1.0) as usize;
-                    let max_scroll = self.fleet.sessions.len().saturating_sub(visible_rows);
-                    self.filmstrip_scroll = if lines < 0 {
-                        self.filmstrip_scroll.saturating_sub(lines.unsigned_abs())
-                    } else {
-                        (self.filmstrip_scroll + lines as usize).min(max_scroll)
-                    };
-                    self.request_redraw();
-                    return;
-                }
-                // Shift+Wheel scrolls all targeted non-alt-screen panes together
-                if self.modifiers.shift_key() {
-                    let targets = self.fleet.target_session_ids();
-                    for id in targets {
-                        if let Some(s) = self.fleet.session(id)
-                            && !s.is_alternate_screen()
-                        {
-                            if self.selection.map(|sel| sel.session_id) == Some(id) {
-                                self.selection = None;
-                            }
-                            s.inner
-                                .lock()
-                                .unwrap()
-                                .terminal
-                                .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
-                        }
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                let hovered_id = self.last_layout.as_ref().and_then(|l| {
-                    l.panes
-                        .iter()
-                        .find(|p| p.outer.contains(mx, my))
-                        .map(|p| p.session_id)
-                });
-                if let Some(id) = hovered_id.or(self.fleet.focused)
-                    && let Some(s) = self.fleet.session(id)
-                {
-                    if s.is_alternate_screen() {
-                        let arrow = if lines < 0 {
-                            Key::Named(NamedKey::ArrowUp)
-                        } else {
-                            Key::Named(NamedKey::ArrowDown)
-                        };
-                        let bytes = encode_key_for_session(
-                            &self.fleet,
-                            id,
-                            &arrow,
-                            None,
-                            self.modifiers,
-                            None,
-                            false,
-                        );
-                        for _ in 0..lines.unsigned_abs().min(5) {
-                            self.fleet.send_raw_bytes_to(id, &bytes);
-                        }
-                    } else {
-                        if self.selection.map(|sel| sel.session_id) == Some(id) {
-                            self.selection = None;
-                        }
-                        s.inner
-                            .lock()
-                            .unwrap()
-                            .terminal
-                            .scroll_viewport(fleet_vt::ScrollAction::Delta(lines));
-                        if self.fleet.view_mode == ViewMode::Merge {
-                            self.merge_dirty = true;
-                            self.sync_page_after_merge = true;
-                        }
-                    }
-                }
-                self.request_redraw();
-            }
+            WindowEvent::MouseInput { state, button, .. } => match state {
+                ElementState::Pressed => self.mouse_pressed(button),
+                ElementState::Released => self.mouse_released(button),
+            },
+            WindowEvent::MouseWheel { delta, .. } => self.mouse_wheel(delta),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let unshifted = event.key_without_modifiers();
                 let is_modifier_key = matches!(

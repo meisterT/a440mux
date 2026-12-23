@@ -4,6 +4,21 @@ use fleet_core::{FleetManager, SessionId};
 use ghostty_vt_sys as gsys;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+pub(crate) fn ghostty_mods(mods: ModifiersState) -> gsys::GhosttyMods {
+    let mut out: gsys::GhosttyMods = 0;
+    for (held, flag) in [
+        (mods.shift_key(), gsys::GHOSTTY_MODS_SHIFT),
+        (mods.control_key(), gsys::GHOSTTY_MODS_CTRL),
+        (mods.alt_key(), gsys::GHOSTTY_MODS_ALT),
+        (mods.super_key(), gsys::GHOSTTY_MODS_SUPER),
+    ] {
+        if held {
+            out |= flag;
+        }
+    }
+    out
+}
+
 /// Encode a keystroke against a specific session's active terminal modes (application cursor, kitty keyboard, etc.).
 pub fn encode_key_for_session(
     fleet: &FleetManager,
@@ -15,19 +30,7 @@ pub fn encode_key_for_session(
     repeat: bool,
 ) -> Vec<u8> {
     if let Some(gkey) = map_winit_to_ghostty_key(key) {
-        let mut gmods: gsys::GhosttyMods = 0;
-        if mods.shift_key() {
-            gmods |= gsys::GHOSTTY_MODS_SHIFT;
-        }
-        if mods.control_key() {
-            gmods |= gsys::GHOSTTY_MODS_CTRL;
-        }
-        if mods.alt_key() {
-            gmods |= gsys::GHOSTTY_MODS_ALT;
-        }
-        if mods.super_key() {
-            gmods |= gsys::GHOSTTY_MODS_SUPER;
-        }
+        let gmods = ghostty_mods(mods);
         let clean_utf8 = text.filter(|t| !t.chars().any(|c| c.is_control()));
         let unshifted_cp = match unshifted_key.unwrap_or(key) {
             Key::Character(c) => c.chars().next(),

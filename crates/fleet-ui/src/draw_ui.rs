@@ -2375,6 +2375,10 @@ impl FleetApp {
                         ("Ctrl+Shift+F", "Search scrollback (Enter / Shift)"),
                     ],
                 ),
+                (
+                    "Programs using the mouse",
+                    &[("Shift+Drag", "Select text here instead")],
+                ),
             ];
             let right_groups: &[(&str, &[(&str, &str)])] = &[
                 (

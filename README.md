@@ -132,6 +132,7 @@ the app to view this list.
 | `Ctrl+Shift+C` / `V` | Copy selection (or screen) / paste to targets |
 | Double / triple-click | Select word / line (middle-click pastes to clicked pane) |
 | `Shift+Wheel` | Scroll all targeted panes together |
+| `Shift+Drag` | Select text in programs that use the mouse (`vim`, `htop`) |
 
 ## License
 

@@ -1,3 +1,4 @@
+mod mouse;
 pub mod osc133;
 
 use std::ffi::c_void;
@@ -6,6 +7,8 @@ use std::ptr;
 use ghostty_vt_sys as sys;
 use thiserror::Error;
 
+use mouse::MouseEncoder;
+pub use mouse::{MouseAction, MouseButton, MouseInput};
 pub use osc133::{CommandPhase, Osc133Tracker, ShellIntegrationState};
 
 #[derive(Debug, Error)]
@@ -206,6 +209,9 @@ pub struct Terminal {
     default_cursor: Rgb,
     ansi16: Option<[Rgb; 16]>,
     max_scrollback: usize,
+    cell_px: (u32, u32),
+    /// Created with the first mouse event.
+    mouse: Option<MouseEncoder>,
     text_revision: u64,
     view_revision: u64,
 }
@@ -309,6 +315,8 @@ impl Terminal {
             default_cursor,
             ansi16: None,
             max_scrollback,
+            cell_px: (1, 1),
+            mouse: None,
             text_revision: 0,
             view_revision: 0,
         };
@@ -433,6 +441,7 @@ impl Terminal {
         cell_height_px: u32,
     ) -> Result<(), VtError> {
         self.note_text_change();
+        self.cell_px = (cell_width_px.max(1), cell_height_px.max(1));
         unsafe {
             check(sys::terminal_resize(
                 self.raw,
@@ -547,6 +556,27 @@ impl Terminal {
 
     pub fn is_bracketed_paste(&self) -> bool {
         self.mode(sys::GHOSTTY_MODE_BRACKETED_PASTE)
+    }
+
+    /// Whether the running program wants to get mouse events.
+    pub fn is_mouse_tracking(&self) -> bool {
+        [9, 1000, 1002, 1003].into_iter().any(|m| self.mode(m))
+    }
+
+    /// Encode a mouse event the way the running program asked for. Empty if it does not want it.
+    pub fn encode_mouse(&mut self, input: &MouseInput) -> Result<Vec<u8>, VtError> {
+        let screen = mouse::Screen {
+            cols: self.cols(),
+            rows: self.rows(),
+            cell_px: self.cell_px,
+            reports_pixels: self.mode(1016),
+        };
+        let encoder = match &mut self.mouse {
+            Some(encoder) => encoder,
+            none => none.insert(MouseEncoder::new()?),
+        };
+        // SAFETY: `self.raw` is live for as long as `self` is.
+        unsafe { encoder.encode(self.raw, &screen, input) }
     }
 
     pub fn scrollbar(&self) -> ScrollbarState {
@@ -939,6 +969,71 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mouse(action: MouseAction, button: Option<MouseButton>, position: (f32, f32)) -> MouseInput {
+        MouseInput {
+            action,
+            button,
+            mods: 0,
+            position,
+        }
+    }
+
+    #[test]
+    fn encodes_mouse_events_as_the_program_asked() {
+        use {MouseAction::*, MouseButton::*};
+        let mut term = Terminal::new(80, 24, 0).unwrap();
+        term.resize(80, 24, 8, 17).unwrap();
+        let click = mouse(Press, Some(Left), (4.5, 2.5));
+        assert!(!term.is_mouse_tracking());
+        assert_eq!(term.encode_mouse(&click).unwrap(), b"");
+
+        // Clicks only, in the old format and then in the SGR one.
+        term.write_bytes(b"\x1b[?1000h");
+        assert!(term.is_mouse_tracking());
+        assert_eq!(term.encode_mouse(&click).unwrap(), b"\x1b[M %#");
+        term.write_bytes(b"\x1b[?1006h");
+        for (event, expected) in [
+            (click, "\x1b[<0;5;3M"),
+            (mouse(Release, Some(Left), (4.5, 2.5)), "\x1b[<0;5;3m"),
+            (mouse(Press, Some(Middle), (0.0, 0.0)), "\x1b[<1;1;1M"),
+            (mouse(Press, Some(Right), (79.9, 23.9)), "\x1b[<2;80;24M"),
+            (mouse(Press, Some(WheelUp), (4.5, 2.5)), "\x1b[<64;5;3M"),
+            (mouse(Press, Some(WheelDown), (4.5, 2.5)), "\x1b[<65;5;3M"),
+            (mouse(Motion, Some(Left), (9.5, 2.5)), ""),
+        ] {
+            let sent = term.encode_mouse(&event).unwrap();
+            assert_eq!(String::from_utf8(sent).unwrap(), expected, "{event:?}");
+        }
+
+        // Dragging is reported once per cell, and moving without a button only in mode 1003.
+        term.write_bytes(b"\x1b[?1002h");
+        for (event, expected) in [
+            (mouse(Motion, Some(Left), (10.1, 2.5)), "\x1b[<32;11;3M"),
+            (mouse(Motion, Some(Left), (10.8, 2.5)), ""),
+            (mouse(Motion, Some(Left), (11.2, 2.5)), "\x1b[<32;12;3M"),
+            (mouse(Motion, None, (12.0, 2.5)), ""),
+        ] {
+            let sent = term.encode_mouse(&event).unwrap();
+            assert_eq!(String::from_utf8(sent).unwrap(), expected, "{event:?}");
+        }
+        term.write_bytes(b"\x1b[?1003h");
+        let sent = term
+            .encode_mouse(&mouse(Motion, None, (13.0, 2.5)))
+            .unwrap();
+        assert_eq!(sent, b"\x1b[<35;14;3M");
+
+        // In pixels, even a motion inside of a cell is one.
+        term.write_bytes(b"\x1b[?1016h");
+        let sent = term
+            .encode_mouse(&mouse(Motion, None, (13.5, 2.0)))
+            .unwrap();
+        assert_eq!(String::from_utf8(sent).unwrap(), "\x1b[<35;108;34M");
+
+        // A reconnect starts over without it.
+        term.prepare_for_reconnect();
+        assert!(!term.is_mouse_tracking());
+    }
 
     #[test]
     fn revisions_tell_text_changes_from_scrolling() {

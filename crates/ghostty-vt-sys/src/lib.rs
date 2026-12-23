@@ -88,6 +88,8 @@ pub type GhosttyFormatter = *mut c_void;
 pub type GhosttyOscParser = *mut c_void;
 pub type GhosttyOscCommand = *mut c_void;
 pub type GhosttyKeyEncoder = *mut c_void;
+pub type GhosttyMouseEncoder = *mut c_void;
+pub type GhosttyMouseEvent = *mut c_void;
 pub type GhosttyKeyEvent = *mut c_void;
 pub type GhosttyAllocator = c_void;
 pub type GhosttySelection = c_void;
@@ -353,6 +355,66 @@ pub const GHOSTTY_KEY_F10: GhosttyKey = 130;
 pub const GHOSTTY_KEY_F11: GhosttyKey = 131;
 pub const GHOSTTY_KEY_F12: GhosttyKey = 132;
 
+pub type GhosttyMouseAction = c_int;
+pub const GHOSTTY_MOUSE_ACTION_PRESS: GhosttyMouseAction = 0;
+pub const GHOSTTY_MOUSE_ACTION_RELEASE: GhosttyMouseAction = 1;
+pub const GHOSTTY_MOUSE_ACTION_MOTION: GhosttyMouseAction = 2;
+
+pub type GhosttyMouseButton = c_int;
+pub const GHOSTTY_MOUSE_BUTTON_LEFT: GhosttyMouseButton = 1;
+pub const GHOSTTY_MOUSE_BUTTON_RIGHT: GhosttyMouseButton = 2;
+pub const GHOSTTY_MOUSE_BUTTON_MIDDLE: GhosttyMouseButton = 3;
+/// Wheel up.
+pub const GHOSTTY_MOUSE_BUTTON_FOUR: GhosttyMouseButton = 4;
+/// Wheel down.
+pub const GHOSTTY_MOUSE_BUTTON_FIVE: GhosttyMouseButton = 5;
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct GhosttyMousePosition {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyMouseEncoderSize {
+    pub size: usize,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub cell_width: u32,
+    pub cell_height: u32,
+    pub padding_top: u32,
+    pub padding_bottom: u32,
+    pub padding_right: u32,
+    pub padding_left: u32,
+}
+
+impl Default for GhosttyMouseEncoderSize {
+    fn default() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>(),
+            screen_width: 1,
+            screen_height: 1,
+            cell_width: 1,
+            cell_height: 1,
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        }
+    }
+}
+
+/// A mouse event in the form that both library versions can take.
+#[derive(Debug, Copy, Clone)]
+pub struct MouseInput {
+    pub action: GhosttyMouseAction,
+    pub button: Option<GhosttyMouseButton>,
+    pub mods: GhosttyMods,
+    pub position: GhosttyMousePosition,
+}
+
 unsafe extern "C" {
     // Allocator
     pub fn ghostty_free(allocator: *const GhosttyAllocator, ptr: *mut u8, len: usize);
@@ -483,6 +545,26 @@ unsafe extern "C" {
         event: *mut GhosttyKeyEvent,
     ) -> GhosttyResult;
     pub fn ghostty_key_event_free(event: GhosttyKeyEvent);
+
+    // Mouse encoder / event
+    pub fn ghostty_mouse_encoder_new(
+        allocator: *const GhosttyAllocator,
+        encoder: *mut GhosttyMouseEncoder,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_encoder_free(encoder: GhosttyMouseEncoder);
+    pub fn ghostty_mouse_encoder_encode(
+        encoder: GhosttyMouseEncoder,
+        event: GhosttyMouseEvent,
+        out_buf: *mut u8,
+        out_buf_size: usize,
+        out_len: *mut usize,
+    ) -> GhosttyResult;
+
+    pub fn ghostty_mouse_event_new(
+        allocator: *const GhosttyAllocator,
+        event: *mut GhosttyMouseEvent,
+    ) -> GhosttyResult;
+    pub fn ghostty_mouse_event_free(event: GhosttyMouseEvent);
 }
 
 #[cfg(test)]

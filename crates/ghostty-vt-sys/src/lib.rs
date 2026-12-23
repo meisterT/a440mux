@@ -47,6 +47,27 @@ pub struct KeyInput<'a> {
     pub unshifted_codepoint: u32,
 }
 
+/// Upper bound for the memory of one page, the unit in which the library stores and frees rows.
+const PAGE_BYTES: usize = 400 * 1024;
+
+/// Bytes one row takes: 8 per cell and 8 for the row itself.
+fn row_bytes(cols: u16) -> usize {
+    (usize::from(cols) + 1) * 8
+}
+
+/// Bytes that hold at least `lines` lines of scrollback in a terminal of up to `cols` columns.
+fn scrollback_bytes(lines: usize, cols: u16) -> usize {
+    const VISIBLE_ROWS: usize = 128; // They count towards the limit as well.
+    if lines == 0 {
+        return 0;
+    }
+    let row = row_bytes(cols);
+    lines
+        .saturating_add(VISIBLE_ROWS)
+        .saturating_mul(row + row / 16) // Styles and other metadata take about 6%.
+        .saturating_add(2 * PAGE_BYTES) // One page being filled, one freed early.
+}
+
 // ---- Result codes ----
 
 pub type GhosttyResult = c_int;

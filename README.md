@@ -98,6 +98,12 @@ are saved to `~/.config/a440mux/config.toml`, where you can also set
 render out of the box from a built-in Symbols Nerd Font Mono; if your
 `font_family` is a patched Nerd Font, its own icons are used instead.
 
+`max_scrollback` is the number of lines kept per pane (default 5000). Once full,
+that takes about 4 MB per pane at 80 columns and 9 MB at 200. A pre-1.0
+`libghostty-vt` uses about 9 MB at either width, and more than 20 MB if a full
+80-column pane is widened to 200. It also only guarantees the number of lines
+in panes up to 200 columns wide.
+
 ## Shortcuts
 
 Shortcuts use `Ctrl+Shift`, `Ctrl+Alt`, or `Alt` so normal `Ctrl+<key>` chords

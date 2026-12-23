@@ -213,6 +213,9 @@ unsafe extern "C" {
 
 // ---- Version-independent helpers (same signatures as in `v1.rs`) ----
 
+/// Create a terminal that keeps at least `max_scrollback` lines while it is no wider than
+/// 200 columns (or `cols`, if that is more). Narrower terminals keep more.
+///
 /// # Safety
 /// `out` must be valid for writes.
 pub unsafe fn terminal_new(
@@ -221,12 +224,30 @@ pub unsafe fn terminal_new(
     rows: u16,
     max_scrollback: usize,
 ) -> GhosttyResult {
+    // Despite its documentation, this API's limit is in bytes, and it cannot be changed later.
+    // Panes start at 80 columns and are resized to fit the window, so allow for a wide one.
+    const BUDGET_COLS: u16 = 200;
     let opts = GhosttyTerminalOptions {
         cols,
         rows,
-        max_scrollback,
+        max_scrollback: scrollback_bytes(max_scrollback, cols.max(BUDGET_COLS)),
     };
     unsafe { ghostty_terminal_new(ptr::null(), out, opts) }
+}
+
+/// Resize a terminal created by [`terminal_new`] with the same `max_scrollback`.
+///
+/// # Safety
+/// `terminal` must be a live terminal handle.
+pub unsafe fn terminal_resize(
+    terminal: GhosttyTerminal,
+    cols: u16,
+    rows: u16,
+    cell_width_px: u32,
+    cell_height_px: u32,
+    _max_scrollback: usize,
+) -> GhosttyResult {
+    unsafe { ghostty_terminal_resize(terminal, cols, rows, cell_width_px, cell_height_px) }
 }
 
 /// # Safety

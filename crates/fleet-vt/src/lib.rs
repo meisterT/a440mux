@@ -203,6 +203,7 @@ pub struct Terminal {
     default_bg: Rgb,
     default_cursor: Rgb,
     ansi16: Option<[Rgb; 16]>,
+    max_scrollback: usize,
 }
 
 // SAFETY: A Terminal exclusively owns its opaque libghostty-vt handles and all mutating
@@ -210,6 +211,8 @@ pub struct Terminal {
 unsafe impl Send for Terminal {}
 
 impl Terminal {
+    /// `max_scrollback` is the number of lines that are guaranteed to be kept. The library frees
+    /// memory in large pages, so usually some more are; 0 disables scrollback.
     pub fn new(cols: u16, rows: u16, max_scrollback: usize) -> Result<Self, VtError> {
         let mut raw: sys::GhosttyTerminal = ptr::null_mut();
         unsafe {
@@ -301,6 +304,7 @@ impl Terminal {
             default_bg,
             default_cursor,
             ansi16: None,
+            max_scrollback,
         };
         term.set_default_colors(default_fg, default_bg, default_cursor)?;
         Ok(term)
@@ -407,12 +411,13 @@ impl Terminal {
         cell_height_px: u32,
     ) -> Result<(), VtError> {
         unsafe {
-            check(sys::ghostty_terminal_resize(
+            check(sys::terminal_resize(
                 self.raw,
                 cols.max(1),
                 rows.max(1),
                 cell_width_px.max(1),
                 cell_height_px.max(1),
+                self.max_scrollback,
             ))
         }
     }
@@ -1126,5 +1131,62 @@ mod tests {
         assert_eq!(term.scrollbar().offset, 1);
         term.scroll_viewport(ScrollAction::Bottom);
         assert_eq!(term.scrollbar().offset, bottom);
+    }
+
+    fn scrollback_lines(term: &Terminal) -> usize {
+        let bar = term.scrollbar();
+        (bar.total - bar.len) as usize
+    }
+
+    #[test]
+    fn keeps_the_configured_number_of_lines() {
+        const MAX: usize = 2000;
+        // Panes start at one width and are then resized to fit the window.
+        for (initial, cols) in [(80, 80), (200, 200), (80, 200), (200, 80), (80, 30)] {
+            let mut term = Terminal::new(initial, 24, MAX).unwrap();
+            let fill = |term: &mut Terminal, rows: usize| {
+                for i in 0..15_000 {
+                    term.write_bytes(format!("\x1b[32mline\x1b[0m {i}\r\n").as_bytes());
+                    // Lines are freed in batches, so look at every moment, not only at the end.
+                    let kept = scrollback_lines(term);
+                    assert!(
+                        kept >= MAX.min((i + 1usize).saturating_sub(rows)),
+                        "{initial}->{cols}: only {kept} lines after {i}"
+                    );
+                }
+            };
+            fill(&mut term, 24);
+            term.resize(cols, 50, 9, 18).unwrap();
+            assert!(scrollback_lines(&term) >= MAX, "{initial}->{cols}: resize");
+            fill(&mut term, 50);
+
+            // More than MAX may be kept, but it must level off: give or take one 400 KiB page, the
+            // same output again leaves no more behind.
+            let kept = scrollback_lines(&term);
+            fill(&mut term, 50);
+            let page = 400 * 1024 / (8 * (usize::from(cols) + 1));
+            let again = scrollback_lines(&term);
+            assert!(
+                again <= kept + page,
+                "{initial}->{cols}: {kept}, then {again}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_scrollback_keeps_nothing() {
+        let mut term = Terminal::new(80, 24, 0).unwrap();
+        for resize_to in [80, 200, 40] {
+            term.resize(resize_to, 24, 9, 18).unwrap();
+            term.write_bytes("line\r\n".repeat(3000).as_bytes());
+            assert_eq!(scrollback_lines(&term), 0);
+        }
+    }
+
+    #[test]
+    fn huge_scrollback_does_not_overflow() {
+        let mut term = Terminal::new(80, 24, usize::MAX).unwrap();
+        term.write_bytes("line\r\n".repeat(3000).as_bytes());
+        assert!(scrollback_lines(&term) >= 2976);
     }
 }

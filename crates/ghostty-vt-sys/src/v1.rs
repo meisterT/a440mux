@@ -147,6 +147,34 @@ unsafe extern "C" {
 
 // ---- Version-independent helpers (same signatures as in `legacy.rs`) ----
 
+/// Set how many lines of scrollback a terminal of `cols` columns keeps.
+///
+/// The library frees a whole page as soon as the limit is exceeded, which leaves up to a page less
+/// than the limit (its documentation claims the opposite). Add a page so `lines` always remain.
+///
+/// # Safety
+/// `terminal` must be a live terminal handle.
+unsafe fn set_scrollback_lines(
+    terminal: GhosttyTerminal,
+    lines: usize,
+    cols: u16,
+) -> GhosttyResult {
+    let limit = match lines {
+        0 => 0,
+        _ => lines.saturating_add(PAGE_BYTES / row_bytes(cols)),
+    };
+    unsafe {
+        ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
+            (&limit as *const usize).cast(),
+        )
+    }
+}
+
+/// Create a terminal that keeps at least `max_scrollback` lines, and at most about two pages more.
+/// Resize it with [`terminal_resize`] to keep it that way.
+///
 /// # Safety
 /// `out` must be valid for writes.
 pub unsafe fn terminal_new(
@@ -155,19 +183,56 @@ pub unsafe fn terminal_new(
     rows: u16,
     max_scrollback: usize,
 ) -> GhosttyResult {
+    // The library stops at whichever limit it reaches first, and its default byte limit is only
+    // 10,000. The line limit should decide, so the byte limit is just a backstop against lines
+    // with extreme amounts of styling, sized for panes much wider than any screen.
+    const BACKSTOP_COLS: u16 = 1000;
+    let max_bytes = scrollback_bytes(max_scrollback, cols.max(BACKSTOP_COLS));
     unsafe {
-        let res = ghostty_terminal_new(ptr::null(), out, cols, rows);
+        let mut res = ghostty_terminal_new(ptr::null(), out, cols, rows);
         if res != GHOSTTY_SUCCESS {
             return res;
         }
-        let res = ghostty_terminal_set(
+        res = ghostty_terminal_set(
             *out,
-            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
-            (&max_scrollback as *const usize).cast(),
+            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+            (&max_bytes as *const usize).cast(),
         );
+        if res == GHOSTTY_SUCCESS {
+            res = set_scrollback_lines(*out, max_scrollback, cols);
+        }
         if res != GHOSTTY_SUCCESS {
             ghostty_terminal_free(*out);
             *out = ptr::null_mut();
+        }
+        res
+    }
+}
+
+/// Resize a terminal created by [`terminal_new`] with the same `max_scrollback`.
+///
+/// # Safety
+/// `terminal` must be a live terminal handle.
+pub unsafe fn terminal_resize(
+    terminal: GhosttyTerminal,
+    cols: u16,
+    rows: u16,
+    cell_width_px: u32,
+    cell_height_px: u32,
+    max_scrollback: usize,
+) -> GhosttyResult {
+    let mut old_cols = cols;
+    unsafe {
+        let _ = ghostty_terminal_get(
+            terminal,
+            GHOSTTY_TERMINAL_DATA_COLS,
+            (&mut old_cols as *mut u16).cast(),
+        );
+        // Narrower pages hold more rows, so allow for the narrower of the two while resizing.
+        let _ = set_scrollback_lines(terminal, max_scrollback, cols.min(old_cols));
+        let res = ghostty_terminal_resize(terminal, cols, rows, cell_width_px, cell_height_px);
+        if res == GHOSTTY_SUCCESS && cols > old_cols {
+            let _ = set_scrollback_lines(terminal, max_scrollback, cols);
         }
         res
     }

@@ -2,6 +2,26 @@
 
 use std::path::{Path, PathBuf};
 
+/// Whether remote hosts may use the local ssh-agent (`ForwardAgent`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ForwardAgent {
+    #[default]
+    No,
+    Yes,
+    /// Forward this agent instead: a socket path, or `$NAME` of a variable holding one.
+    Socket(String),
+}
+
+impl ForwardAgent {
+    fn parse(value: &str) -> Self {
+        match value {
+            v if v.eq_ignore_ascii_case("yes") => Self::Yes,
+            v if v.is_empty() || v.eq_ignore_ascii_case("no") => Self::No,
+            v => Self::Socket(v.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostBlock {
     pub patterns: Vec<String>,
@@ -11,10 +31,11 @@ pub struct HostBlock {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub identity_files: Vec<PathBuf>,
+    pub identities_only: Option<bool>,
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub user_known_hosts_file: Option<String>,
-    pub forward_agent: Option<bool>,
+    pub forward_agent: Option<ForwardAgent>,
     pub server_alive_interval: Option<u64>,
 }
 
@@ -25,10 +46,11 @@ pub struct ResolvedHost {
     pub user: String,
     pub port: u16,
     pub identity_files: Vec<PathBuf>,
+    pub identities_only: bool,
     pub proxy_jump: Vec<String>,
     pub proxy_command: Option<String>,
     pub user_known_hosts_file: Option<PathBuf>,
-    pub forward_agent: bool,
+    pub forward_agent: ForwardAgent,
     pub server_alive_interval: u64,
 }
 
@@ -214,7 +236,13 @@ impl SshConfig {
                 }
                 "forwardagent" => {
                     if block.forward_agent.is_none() {
-                        block.forward_agent = Some(unquote_outer(val).eq_ignore_ascii_case("yes"));
+                        block.forward_agent = Some(ForwardAgent::parse(unquote_outer(val)));
+                    }
+                }
+                "identitiesonly" => {
+                    if block.identities_only.is_none() {
+                        block.identities_only =
+                            Some(unquote_outer(val).eq_ignore_ascii_case("yes"));
                     }
                 }
                 "serveraliveinterval" => {
@@ -242,7 +270,8 @@ impl SshConfig {
         let mut proxy_jump: Option<String> = None;
         let mut proxy_command: Option<String> = None;
         let mut user_known_hosts_file: Option<String> = None;
-        let mut forward_agent: Option<bool> = None;
+        let mut forward_agent: Option<ForwardAgent> = None;
+        let mut identities_only: Option<bool> = None;
         let mut server_alive_interval: Option<u64> = None;
 
         for block in &self.blocks {
@@ -275,7 +304,10 @@ impl SshConfig {
                 user_known_hosts_file = block.user_known_hosts_file.clone();
             }
             if forward_agent.is_none() {
-                forward_agent = block.forward_agent;
+                forward_agent = block.forward_agent.clone();
+            }
+            if identities_only.is_none() {
+                identities_only = block.identities_only;
             }
             if server_alive_interval.is_none() {
                 server_alive_interval = block.server_alive_interval;
@@ -327,10 +359,11 @@ impl SshConfig {
             user: resolved_user,
             port: resolved_port,
             identity_files,
+            identities_only: identities_only.unwrap_or(false),
             proxy_jump: jumps,
             proxy_command: resolved_proxy_cmd,
             user_known_hosts_file: resolved_known_hosts,
-            forward_agent: forward_agent.unwrap_or(false),
+            forward_agent: forward_agent.unwrap_or_default(),
             server_alive_interval: server_alive_interval.unwrap_or(30),
         }
     }
@@ -400,7 +433,7 @@ fn first_path_token(s: &str) -> Option<&str> {
     }
 }
 
-fn expand_tilde(path: &str) -> PathBuf {
+pub(crate) fn expand_tilde(path: &str) -> PathBuf {
     if path == "~"
         && let Some(home) = dirs::home_dir()
     {
@@ -539,6 +572,35 @@ mod tests {
             cfg.list_concrete_hosts(),
             vec!["web-01", "bastion.internal"]
         );
+    }
+
+    #[test]
+    fn parses_agent_and_identity_restrictions() {
+        let cfg = SshConfig::parse(
+            r#"
+            Host strict
+                IdentitiesOnly yes
+                ForwardAgent yes
+                IdentityFile ~/.ssh/id_strict
+            Host socket
+                ForwardAgent /run/agent.sock
+            Host *
+                IdentitiesOnly no
+                ForwardAgent no
+            "#,
+        );
+        let strict = cfg.resolve("strict");
+        assert!(strict.identities_only);
+        assert_eq!(strict.forward_agent, ForwardAgent::Yes);
+        let socket = cfg.resolve("socket");
+        assert!(!socket.identities_only);
+        let path = ForwardAgent::Socket("/run/agent.sock".into());
+        assert_eq!(socket.forward_agent, path);
+        assert_eq!(cfg.resolve("other").forward_agent, ForwardAgent::No);
+        // Handing out the agent must always be a choice.
+        let unset = SshConfig::default().resolve("other");
+        assert!(!unset.identities_only);
+        assert_eq!(unset.forward_agent, ForwardAgent::No);
     }
 
     #[test]

@@ -10,10 +10,12 @@ use fleet_core::{
 use fleet_transport::{HostKeyDecision, PtySize};
 use fleet_vt::{CellWidth, CursorStyle, RenderSnapshot};
 
+use crate::atlas::GlyphAtlas;
 use crate::layout::{
     BOTTOM_BAR_HEIGHT, FILMSTRIP_ROW_H, FrameLayout, PaneLayout, Rect, compute_layout,
     effective_grid_limits, grid_cell_content_size,
 };
+use crate::login_dialog::{LoginAction, LoginDialog};
 use crate::renderer::DrawList;
 use crate::theme::{Theme, ThemeKind};
 use crate::{FleetApp, HudAction, HudButton, InputFocus};
@@ -23,6 +25,15 @@ const FONT_MD: f32 = 12.5;
 const FONT_LG: f32 = 14.5;
 const R_CTRL: f32 = 6.0;
 const R_CARD: f32 = 10.0;
+
+struct ModalButton {
+    label: &'static str,
+    bg: [f32; 4],
+    fg: [f32; 4],
+    border: bool,
+    /// Drawn dimmed, because it does not react yet.
+    blocked: bool,
+}
 
 impl FleetApp {
     fn resize_sessions_to(
@@ -328,6 +339,7 @@ impl FleetApp {
         self.draw_list.clear();
         self.hud_buttons.clear();
         self.host_key_buttons.clear();
+        self.login_buttons.clear();
         self.launcher_row_hits.clear();
         self.launcher_modal_rect = None;
 
@@ -2027,11 +2039,187 @@ impl FleetApp {
         );
     }
 
+    fn draw_modal_buttons(
+        &mut self,
+        modal: Rect,
+        y: f32,
+        buttons: &[ModalButton],
+        hover_delta: f32,
+    ) -> Vec<Rect> {
+        let (mx, my) = self.cursor_pos;
+        let mut rects = Vec::with_capacity(buttons.len());
+        let mut bx = modal.x + 20.0;
+        let mut by = y;
+        for button in buttons {
+            let (mut bg, mut fg) = (button.bg, button.fg);
+            let text_w = self.atlas.measure_text(button.label, true, true, FONT_MD);
+            let bw = text_w + 20.0;
+            if bx > modal.x + 20.0 && bx + bw > modal.x + modal.w - 20.0 {
+                bx = modal.x + 20.0;
+                by += 34.0;
+            }
+            let br = Rect {
+                x: bx,
+                y: by,
+                w: bw,
+                h: 26.0,
+            };
+            if button.blocked {
+                bg[3] *= 0.45;
+                fg[3] *= 0.55;
+            } else if br.contains(mx, my) {
+                bg = brighten(bg, hover_delta);
+            }
+            self.draw_list.rounded_rect(br, R_CTRL, bg);
+            if button.border {
+                let mut border = self.theme.border_subtle;
+                if button.blocked {
+                    border[3] *= 0.45;
+                }
+                self.draw_list.rounded_border(br, R_CTRL, 1.2, border);
+            }
+            self.draw_list.ui_text(
+                &mut self.atlas,
+                br.x + ((br.w - text_w) * 0.5).max(4.0),
+                br.y + 4.5,
+                br.x + br.w,
+                button.label,
+                fg,
+                true,
+                FONT_MD,
+            );
+            rects.push(br);
+            bx += bw + 8.0;
+        }
+        rects
+    }
+
+    fn draw_login_dialog(&mut self, dialog: &LoginDialog, w: f32, h: f32, hover_delta: f32) {
+        const LINE_H: f32 = 24.0;
+        const FIELD_H: f32 = 54.0;
+        let t = self.theme;
+        let request = dialog.request();
+
+        let host = format!(
+            "Host: {} ({}:{})",
+            request.alias, request.hostname, request.port
+        );
+        let mut lines = vec![(host, t.text_primary)];
+        if !request.instructions.is_empty() {
+            let text = format!("Server says: {}", request.instructions);
+            lines.push((text, t.text_secondary));
+        }
+        if let Some(note) = dialog.note() {
+            lines.push((note.to_string(), t.text_muted));
+        }
+        if request.retry {
+            let text = "That was not accepted. Please try again.".to_string();
+            lines.push((text, t.badge_err_bg));
+        }
+
+        let buttons = dialog.buttons();
+        let button_rows = modal_button_rows(&mut self.atlas, w, buttons.iter().map(|b| b.0));
+        let fields_y = 48.0 + lines.len() as f32 * LINE_H + 4.0;
+        let buttons_y = fields_y + dialog.inputs.len() as f32 * FIELD_H + 8.0;
+        let modal = centered_rect(w, h, 640.0, buttons_y + button_rows as f32 * 34.0 + 8.0);
+        let (left, right) = (modal.x + 20.0, modal.x + modal.w - 20.0);
+        draw_modal_backdrop(&mut self.draw_list, w, h, t.modal_backdrop);
+        draw_modal_card(
+            &mut self.draw_list,
+            modal,
+            t.modal_bg,
+            t.border_focused,
+            t.modal_shadow,
+        );
+        self.draw_list.ui_text_ellipsis(
+            &mut self.atlas,
+            left,
+            modal.y + 18.0,
+            right,
+            &dialog.title(),
+            t.text_primary,
+            true,
+            FONT_LG,
+        );
+        for (i, (text, color)) in lines.iter().enumerate() {
+            let y = modal.y + 48.0 + i as f32 * LINE_H;
+            self.draw_list.ui_text_ellipsis(
+                &mut self.atlas,
+                left,
+                y,
+                right,
+                text,
+                *color,
+                false,
+                FONT_MD,
+            );
+        }
+        for (i, field) in request.fields.iter().enumerate() {
+            let y = modal.y + fields_y + i as f32 * FIELD_H;
+            self.draw_list.ui_text_ellipsis(
+                &mut self.atlas,
+                left,
+                y,
+                right,
+                &field.label,
+                t.text_secondary,
+                false,
+                FONT_SM,
+            );
+            let input_box = Rect {
+                x: left,
+                y: y + 17.0,
+                w: right - left,
+                h: 30.0,
+            };
+            let border = if i == dialog.active {
+                t.border_focused
+            } else {
+                t.border_subtle
+            };
+            self.draw_list.rounded_rect(input_box, R_CTRL, t.input_bg);
+            self.draw_list
+                .rounded_border(input_box, R_CTRL, 1.0, border);
+            let char_w = (FONT_MD * 0.6).ceil();
+            let max_chars = (((input_box.w - 20.0) / char_w).floor() as usize).max(16);
+            self.draw_list.text(
+                &mut self.atlas,
+                input_box.x + 10.0,
+                input_box.y + 7.0,
+                input_box.x + input_box.w - 10.0,
+                &dialog.field_text(i, max_chars),
+                t.text_primary,
+                true,
+                FONT_MD,
+            );
+        }
+        let styled: Vec<ModalButton> = buttons
+            .iter()
+            .map(|&(label, action)| {
+                let (bg, fg) = match action {
+                    LoginAction::Submit { reuse: false } => (t.badge_ok_bg, t.badge_fg),
+                    LoginAction::Submit { reuse: true } => (t.pill_active_bg, t.pill_active_fg),
+                    _ => (t.header_focused_bg, t.text_primary),
+                };
+                ModalButton {
+                    label,
+                    bg,
+                    fg,
+                    border: matches!(action, LoginAction::Skip { .. }),
+                    blocked: false,
+                }
+            })
+            .collect();
+        let rects = self.draw_modal_buttons(modal, modal.y + buttons_y, &styled, hover_delta);
+        let actions = buttons.into_iter().map(|(_, action)| action);
+        self.login_buttons = rects.into_iter().zip(actions).collect();
+    }
+
     fn draw_modals(&mut self, w: f32, h: f32, hover_delta: f32) {
         let t = self.theme;
         let (mx, my) = self.cursor_pos;
 
-        // Priority matches handle_key(): HostKey > Help > Launcher
+        // Priority matches handle_key(): HostKey > Login > Help > Launcher
         if let Some(challenge) = self.pending_challenges.front() {
             draw_modal_backdrop(&mut self.draw_list, w, h, t.modal_backdrop);
             let extra_hosts: Vec<String> = self
@@ -2072,19 +2260,7 @@ impl FleetApp {
                     true,
                 ),
             ];
-            let modal_w = 640.0_f32.min((w - 40.0).max(260.0));
-            let inner_w = modal_w - 40.0;
-            let mut rows_needed = 1usize;
-            let mut row_x = 0.0f32;
-            for (lbl, _, _, _, _) in hk_btns {
-                let bw = self.atlas.measure_text(lbl, true, true, FONT_MD) + 20.0;
-                if row_x > 0.0 && row_x + bw > inner_w {
-                    rows_needed += 1;
-                    row_x = bw + 8.0;
-                } else {
-                    row_x += bw + 8.0;
-                }
-            }
+            let rows_needed = modal_button_rows(&mut self.atlas, w, hk_btns.map(|b| b.0));
             let base_h = if extra_hosts.is_empty() { 130.0 } else { 154.0 };
             let modal_h = base_h + (rows_needed as f32) * 34.0;
             let modal = centered_rect(w, h, 640.0, modal_h);
@@ -2164,50 +2340,20 @@ impl FleetApp {
             }
 
             let grace_active = self.host_key_grace_active();
-            let mut bx = modal.x + 20.0;
-            let mut by = modal.y + base_h - 14.0;
-            for (lbl, mut bg, mut fg, dec, is_trust) in hk_btns {
-                let bw = self.atlas.measure_text(lbl, true, true, FONT_MD) + 20.0;
-                if bx > modal.x + 20.0 && bx + bw > modal.x + modal.w - 20.0 {
-                    bx = modal.x + 20.0;
-                    by += 34.0;
-                }
-                let br = Rect {
-                    x: bx,
-                    y: by,
-                    w: bw,
-                    h: 26.0,
-                };
-                let blocked = grace_active && is_trust;
-                if blocked {
-                    bg[3] *= 0.45;
-                    fg[3] *= 0.55;
-                } else if br.contains(mx, my) {
-                    bg = brighten(bg, hover_delta);
-                }
-                self.draw_list.rounded_rect(br, R_CTRL, bg);
-                if matches!(dec, Some(HostKeyDecision::TrustOnce)) {
-                    let mut border = t.border_subtle;
-                    if blocked {
-                        border[3] *= 0.45;
-                    }
-                    self.draw_list.rounded_border(br, R_CTRL, 1.2, border);
-                }
-                let text_w = self.atlas.measure_text(lbl, true, true, FONT_MD);
-                let text_x = br.x + ((br.w - text_w) * 0.5).max(4.0);
-                self.draw_list.ui_text(
-                    &mut self.atlas,
-                    text_x,
-                    br.y + 4.5,
-                    br.x + br.w,
-                    lbl,
-                    fg,
-                    true,
-                    FONT_MD,
-                );
-                self.host_key_buttons.push((br, dec));
-                bx += bw + 8.0;
-            }
+            let buttons = hk_btns.map(|(label, bg, fg, dec, is_trust)| ModalButton {
+                label,
+                bg,
+                fg,
+                border: matches!(dec, Some(HostKeyDecision::TrustOnce)),
+                blocked: grace_active && is_trust,
+            });
+            let rects =
+                self.draw_modal_buttons(modal, modal.y + base_h - 14.0, &buttons, hover_delta);
+            let decisions = hk_btns.into_iter().map(|(_, _, _, dec, _)| dec);
+            self.host_key_buttons = rects.into_iter().zip(decisions).collect();
+        } else if let Some(dialog) = self.login_dialog.take() {
+            self.draw_login_dialog(&dialog, w, h, hover_delta);
+            self.login_dialog = Some(dialog);
         } else if self.show_help {
             draw_modal_backdrop(&mut self.draw_list, w, h, t.modal_backdrop);
             let left_groups: &[(&str, &[(&str, &str)])] = &[
@@ -2566,6 +2712,26 @@ pub(crate) fn brighten(mut c: [f32; 4], delta: f32) -> [f32; 4] {
     c[1] = (c[1] + delta).clamp(0.0, 1.0);
     c[2] = (c[2] + delta).clamp(0.0, 1.0);
     c
+}
+
+/// How many rows the buttons of a 640 px wide dialog take.
+fn modal_button_rows<'a>(
+    atlas: &mut GlyphAtlas,
+    screen_w: f32,
+    labels: impl IntoIterator<Item = &'a str>,
+) -> usize {
+    let inner_w = 640.0_f32.min((screen_w - 40.0).max(260.0)) - 40.0;
+    let mut rows = 1usize;
+    let mut row_x = 0.0f32;
+    for label in labels {
+        let bw = atlas.measure_text(label, true, true, FONT_MD) + 20.0;
+        if row_x > 0.0 && row_x + bw > inner_w {
+            rows += 1;
+            row_x = 0.0;
+        }
+        row_x += bw + 8.0;
+    }
+    rows
 }
 
 fn draw_modal_backdrop(draw_list: &mut DrawList, w: f32, h: f32, color: [f32; 4]) {

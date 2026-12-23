@@ -27,6 +27,8 @@ async fn connects_10_ephemeral_ssh_hosts_and_broadcasts() {
             user: "tester".to_string(),
             tags: vec!["test".to_string()],
             identity_files: Vec::new(),
+            identities_only: false,
+            forward_agent: Default::default(),
             proxy_jump: Vec::new(),
             proxy_command: None,
             user_known_hosts_file: None,
@@ -41,7 +43,6 @@ async fn connects_10_ephemeral_ssh_hosts_and_broadcasts() {
 
     let auth = AuthConfig {
         use_agent: false,
-        allow_none_auth: true,
         ..Default::default()
     };
 
@@ -126,7 +127,6 @@ async fn connects_through_multi_hop_proxy_jump() {
 
     let auth = AuthConfig {
         use_agent: false,
-        allow_none_auth: true,
         ..Default::default()
     };
 
@@ -146,6 +146,8 @@ async fn connects_through_multi_hop_proxy_jump() {
         user: "tester".to_string(),
         tags: vec![],
         identity_files: vec![],
+        identities_only: false,
+        forward_agent: Default::default(),
         proxy_jump: vec![
             format!("tester@{}:{}", jump1.addr.ip(), jump1.addr.port()),
             format!("tester@{}:{}", jump2.addr.ip(), jump2.addr.port()),

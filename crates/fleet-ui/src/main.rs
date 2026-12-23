@@ -5,12 +5,11 @@ use clap::{Parser, ValueEnum};
 use fleet_core::FleetManager;
 use fleet_inventory::{AnsibleInventory, SshConfigInventory, demo_local_hosts};
 use fleet_transport::{
-    AuthConfig, ChannelHostKeyPrompt, HostKeyChallenge, HostKeyPrompt, KnownHosts,
+    AuthConfig, ChannelCredentialPrompt, ChannelHostKeyPrompt, HostKeyPrompt, KnownHosts,
     LocalPtyTransport, PtySize, SshTransport, Transport, TrustOnFirstUse,
 };
 use fleet_ui::config::AppConfig;
-use fleet_ui::{CliOverrides, FleetApp};
-use tokio::sync::mpsc;
+use fleet_ui::{CliOverrides, FleetApp, Prompts};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum CliTheme {
@@ -68,33 +67,25 @@ struct Cli {
     tofu: bool,
 }
 
-fn make_ssh_transport(
-    tofu: bool,
-) -> (
-    Arc<dyn Transport>,
-    Option<mpsc::UnboundedReceiver<HostKeyChallenge>>,
-) {
-    if tofu {
-        let prompt: Arc<dyn HostKeyPrompt> = Arc::new(TrustOnFirstUse);
-        (
-            Arc::new(SshTransport::new(
-                KnownHosts::open_default(),
-                prompt,
-                AuthConfig::default(),
-            )),
-            None,
-        )
+fn make_ssh_transport(tofu: bool) -> (Arc<dyn Transport>, Prompts) {
+    let (host_key_prompt, host_keys): (Arc<dyn HostKeyPrompt>, _) = if tofu {
+        (Arc::new(TrustOnFirstUse), None)
     } else {
         let (prompt, rx) = ChannelHostKeyPrompt::new();
-        (
-            Arc::new(SshTransport::new(
-                KnownHosts::open_default(),
-                Arc::new(prompt),
-                AuthConfig::default(),
-            )),
-            Some(rx),
-        )
-    }
+        (Arc::new(prompt), Some(rx))
+    };
+    let (credential_prompt, credentials) = ChannelCredentialPrompt::new();
+    let transport = SshTransport::new(
+        KnownHosts::open_default(),
+        host_key_prompt,
+        AuthConfig::default(),
+    )
+    .with_credential_prompt(Arc::new(credential_prompt));
+    let prompts = Prompts {
+        host_keys,
+        credentials: Some(credentials),
+    };
+    (Arc::new(transport), prompts)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -106,37 +97,33 @@ fn main() -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let persisted_cfg = AppConfig::load_default();
 
-    let (transport, hosts, host_key_rx, is_local_mode): (
-        Arc<dyn Transport>,
-        Vec<_>,
-        Option<mpsc::UnboundedReceiver<HostKeyChallenge>>,
-        bool,
-    ) = if let Some(n) = cli.local {
-        (
-            Arc::new(LocalPtyTransport::default()),
-            demo_local_hosts(n),
-            None,
-            true,
-        )
-    } else if cli.ansible.is_some() || !cli.hosts.is_empty() {
-        let mut hosts = Vec::new();
-        if let Some(ansible_path) = cli.ansible {
-            hosts.extend(AnsibleInventory::new(ansible_path, cli.group).list_hosts()?);
-        }
-        if !cli.hosts.is_empty() {
-            let ssh_inv = SshConfigInventory::load_default();
-            hosts.extend(cli.hosts.iter().map(|h| ssh_inv.resolve_host(h)));
-        }
-        let (t, rx) = make_ssh_transport(cli.tofu);
-        (t, hosts, rx, false)
-    } else {
-        (
-            Arc::new(LocalPtyTransport::default()),
-            demo_local_hosts(4),
-            None,
-            true,
-        )
-    };
+    let (transport, hosts, prompts, is_local_mode): (Arc<dyn Transport>, Vec<_>, Prompts, bool) =
+        if let Some(n) = cli.local {
+            (
+                Arc::new(LocalPtyTransport::default()),
+                demo_local_hosts(n),
+                Prompts::default(),
+                true,
+            )
+        } else if cli.ansible.is_some() || !cli.hosts.is_empty() {
+            let mut hosts = Vec::new();
+            if let Some(ansible_path) = cli.ansible {
+                hosts.extend(AnsibleInventory::new(ansible_path, cli.group).list_hosts()?);
+            }
+            if !cli.hosts.is_empty() {
+                let ssh_inv = SshConfigInventory::load_default();
+                hosts.extend(cli.hosts.iter().map(|h| ssh_inv.resolve_host(h)));
+            }
+            let (t, prompts) = make_ssh_transport(cli.tofu);
+            (t, hosts, prompts, false)
+        } else {
+            (
+                Arc::new(LocalPtyTransport::default()),
+                demo_local_hosts(4),
+                Prompts::default(),
+                true,
+            )
+        };
 
     let overrides = CliOverrides {
         theme: cli.theme.map(|t| t.as_str().to_string()),
@@ -153,7 +140,7 @@ fn main() -> anyhow::Result<()> {
     )?;
     fleet.normalize_diff = persisted_cfg.normalize_diff;
 
-    FleetApp::run(rt, fleet, persisted_cfg, overrides, host_key_rx)
+    FleetApp::run(rt, fleet, persisted_cfg, overrides, prompts)
 }
 
 #[cfg(test)]

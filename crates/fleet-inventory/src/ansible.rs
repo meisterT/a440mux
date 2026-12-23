@@ -207,6 +207,8 @@ impl AnsibleInventory {
                 user,
                 tags,
                 identity_files,
+                identities_only: ssh.identities_only,
+                forward_agent: ssh.forward_agent,
                 proxy_jump: ssh.proxy_jump,
                 proxy_command: ssh.proxy_command,
                 user_known_hosts_file: ssh.user_known_hosts_file,

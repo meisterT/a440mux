@@ -2,7 +2,7 @@ pub mod ansible;
 
 use std::path::PathBuf;
 
-use fleet_transport::{ConnectionSpec, SshConfig};
+use fleet_transport::{ConnectionSpec, ForwardAgent, SshConfig};
 use thiserror::Error;
 
 pub use ansible::AnsibleInventory;
@@ -21,6 +21,8 @@ pub struct HostEntry {
     pub user: String,
     pub tags: Vec<String>,
     pub identity_files: Vec<PathBuf>,
+    pub identities_only: bool,
+    pub forward_agent: ForwardAgent,
     pub proxy_jump: Vec<String>,
     pub proxy_command: Option<String>,
     pub user_known_hosts_file: Option<PathBuf>,
@@ -41,6 +43,8 @@ impl HostEntry {
             port: self.port,
             user: self.user.clone(),
             identity_files: self.identity_files.clone(),
+            identities_only: self.identities_only,
+            forward_agent: self.forward_agent.clone(),
             proxy_jump: self.proxy_jump.clone(),
             proxy_command: self.proxy_command.clone(),
             user_known_hosts_file: self.user_known_hosts_file.clone(),
@@ -74,6 +78,8 @@ impl SshConfigInventory {
             user: spec.user,
             tags: Vec::new(),
             identity_files: spec.identity_files,
+            identities_only: spec.identities_only,
+            forward_agent: spec.forward_agent,
             proxy_jump: spec.proxy_jump,
             proxy_command: spec.proxy_command,
             user_known_hosts_file: spec.user_known_hosts_file,
@@ -103,6 +109,8 @@ pub fn demo_local_hosts(count: usize) -> Vec<HostEntry> {
                 user: user.clone(),
                 tags: vec![group.to_string(), "local".to_string()],
                 identity_files: Vec::new(),
+                identities_only: false,
+                forward_agent: ForwardAgent::No,
                 proxy_jump: Vec::new(),
                 proxy_command: None,
                 user_known_hosts_file: None,

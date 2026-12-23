@@ -20,7 +20,6 @@ fn spec(server: &EphemeralSshServer) -> ConnectionSpec {
 fn transport() -> SshTransport {
     let auth = AuthConfig {
         use_agent: false,
-        allow_none_auth: true,
         ..Default::default()
     };
     SshTransport::new(
@@ -38,6 +37,7 @@ async fn large_paste_does_not_stall() {
     const LEN: usize = 3 * 1024 * 1024;
     let options = MockOptions {
         window_size: 64 * 1024,
+        ..Default::default()
     };
     let server = EphemeralSshServer::spawn_with("mock", options)
         .await

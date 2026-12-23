@@ -173,11 +173,6 @@ impl FleetSession {
     }
 }
 
-/// Cap simultaneous in-flight SSH handshakes below OpenSSH's default `MaxStartups` (10:30:60)
-/// so connecting to 24+ hosts (especially via a shared `ProxyJump` bastion) doesn't trigger
-/// `Connection reset by peer`.
-const MAX_CONCURRENT_CONNECTS: usize = 6;
-
 fn is_transient_connect_error(err: &TransportError) -> bool {
     let msg = err.to_string().to_ascii_lowercase();
     msg.contains("connection reset")
@@ -187,20 +182,15 @@ fn is_transient_connect_error(err: &TransportError) -> bool {
         || msg.contains("early eof")
 }
 
-async fn connect_with_throttling(
+async fn connect_with_retries(
     transport: Arc<dyn Transport>,
-    sem: Arc<tokio::sync::Semaphore>,
     spec: &fleet_transport::ConnectionSpec,
     size: PtySize,
 ) -> Result<fleet_transport::TransportSession, TransportError> {
     let backoffs_ms = [350u64, 800u64];
     let mut attempt = 0usize;
     loop {
-        let res = {
-            let _permit = sem.acquire().await;
-            transport.connect(spec, size).await
-        };
-        match res {
+        match transport.connect(spec, size).await {
             Ok(session) => return Ok(session),
             Err(e) if attempt < backoffs_ms.len() && is_transient_connect_error(&e) => {
                 let delay = backoffs_ms[attempt];
@@ -221,7 +211,6 @@ pub struct FleetManager {
     pub normalize_diff: bool,
     wake_cb: Option<Arc<dyn Fn() + Send + Sync>>,
     transport: Arc<dyn Transport>,
-    connect_semaphore: Arc<tokio::sync::Semaphore>,
     initial_size: PtySize,
     max_scrollback: usize,
     next_session_id: usize,
@@ -278,7 +267,6 @@ impl FleetManager {
             normalize_diff: true,
             wake_cb: None,
             transport,
-            connect_semaphore: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTS)),
             initial_size,
             max_scrollback,
             next_session_id,
@@ -338,13 +326,12 @@ impl FleetManager {
         self.focused = Some(id);
 
         let transport = Arc::clone(&self.transport);
-        let sem = Arc::clone(&self.connect_semaphore);
         let size = self.initial_size;
         let wake = self.wake_cb.clone();
         let output_version = Arc::clone(&self.output_version);
         output_version.fetch_add(1, Ordering::Relaxed);
         rt.spawn(async move {
-            let res = connect_with_throttling(transport, sem, &spec, size).await;
+            let res = connect_with_retries(transport, &spec, size).await;
             Self::attach_session_inner(inner, 0, res, size, wake, output_version);
         });
         Ok(id)
@@ -387,7 +374,6 @@ impl FleetManager {
         for session in &self.sessions {
             let spec = session.host.to_connection_spec();
             let transport = Arc::clone(&self.transport);
-            let sem = Arc::clone(&self.connect_semaphore);
             let inner = Arc::clone(&session.inner);
             let (size, expected_gen) = {
                 let guard = session.inner.lock().unwrap();
@@ -396,7 +382,7 @@ impl FleetManager {
             let wake = self.wake_cb.clone();
             let output_version = Arc::clone(&self.output_version);
             rt.spawn(async move {
-                let res = connect_with_throttling(transport, sem, &spec, size).await;
+                let res = connect_with_retries(transport, &spec, size).await;
                 Self::attach_session_inner(inner, expected_gen, res, size, wake, output_version);
             });
         }
@@ -422,13 +408,12 @@ impl FleetManager {
         }
         let spec = session.host.to_connection_spec();
         let transport = Arc::clone(&self.transport);
-        let sem = Arc::clone(&self.connect_semaphore);
         let inner = Arc::clone(&session.inner);
         let wake = self.wake_cb.clone();
         let output_version = Arc::clone(&self.output_version);
         output_version.fetch_add(1, Ordering::Relaxed);
         rt.spawn(async move {
-            let res = connect_with_throttling(transport, sem, &spec, size).await;
+            let res = connect_with_retries(transport, &spec, size).await;
             Self::attach_session_inner(inner, expected_gen, res, size, wake, output_version);
         });
     }
@@ -439,7 +424,6 @@ impl FleetManager {
         for session in &self.sessions {
             let spec = session.host.to_connection_spec();
             let transport = Arc::clone(&self.transport);
-            let sem = Arc::clone(&self.connect_semaphore);
             let inner = Arc::clone(&session.inner);
             let (size, expected_gen) = {
                 let guard = session.inner.lock().unwrap();
@@ -448,7 +432,7 @@ impl FleetManager {
             let wake = self.wake_cb.clone();
             let output_version = Arc::clone(&self.output_version);
             handles.push(tokio::spawn(async move {
-                let res = connect_with_throttling(transport, sem, &spec, size).await;
+                let res = connect_with_retries(transport, &spec, size).await;
                 Self::attach_session_inner(inner, expected_gen, res, size, wake, output_version);
             }));
         }
@@ -924,6 +908,8 @@ mod tests {
                 user: "deploy".to_string(),
                 tags: vec!["prod".to_string()],
                 identity_files: vec![],
+                identities_only: false,
+                forward_agent: Default::default(),
                 proxy_jump: vec![],
                 proxy_command: None,
                 user_known_hosts_file: None,
@@ -975,6 +961,8 @@ mod tests {
                 user: "deploy".into(),
                 tags: vec!["prod".into()],
                 identity_files: vec![],
+                identities_only: false,
+                forward_agent: Default::default(),
                 proxy_jump: vec![],
                 proxy_command: None,
                 user_known_hosts_file: None,
@@ -987,6 +975,8 @@ mod tests {
                 user: "deploy".into(),
                 tags: vec!["nonprod".into()],
                 identity_files: vec![],
+                identities_only: false,
+                forward_agent: Default::default(),
                 proxy_jump: vec![],
                 proxy_command: None,
                 user_known_hosts_file: None,
@@ -999,6 +989,8 @@ mod tests {
                 user: "deploy".into(),
                 tags: vec!["preprod".into()],
                 identity_files: vec![],
+                identities_only: false,
+                forward_agent: Default::default(),
                 proxy_jump: vec![],
                 proxy_command: None,
                 user_known_hosts_file: None,

@@ -3,28 +3,32 @@
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use russh::client;
-use russh::keys::agent::client::AgentClient;
-use russh::keys::{PrivateKeyWithHashAlg, PublicKey};
+use russh::keys::PublicKey;
 use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
-use zeroize::Zeroizing;
+use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::known_hosts::{HostKeyStatus, KnownHosts};
-use crate::ssh_config::SshConfig;
+use crate::login::{Attempt, Login, LoginContext, LoginMemory};
+use crate::ssh_config::{self, ForwardAgent, SshConfig};
 use crate::{
-    AuthConfig, ConnectionSpec, HostKeyDecision, HostKeyPrompt, PtySize, Transport, TransportError,
-    TransportEvent, TransportHandle, TransportSession,
+    AuthConfig, ConnectionSpec, CredentialPrompt, HostKeyDecision, HostKeyPrompt,
+    NoCredentialPrompt, PtySize, Transport, TransportError, TransportEvent, TransportHandle,
+    TransportSession,
 };
 
 const MAX_PROXY_JUMP_HOPS: usize = 8;
+
+/// Cap simultaneous in-flight SSH handshakes below OpenSSH's default `MaxStartups` (10:30:60)
+/// so connecting to 24+ hosts (especially via a shared `ProxyJump` bastion) doesn't trigger
+/// `Connection reset by peer`.
+const MAX_CONCURRENT_CONNECTS: usize = 6;
 
 #[derive(Clone)]
 pub struct SshTransport {
@@ -32,6 +36,9 @@ pub struct SshTransport {
     pub host_key_prompt: Arc<dyn HostKeyPrompt>,
     pub auth: AuthConfig,
     pub ssh_config: SshConfig,
+    pub credential_prompt: Arc<dyn CredentialPrompt>,
+    login_memory: Arc<LoginMemory>,
+    connect_slots: Arc<Semaphore>,
 }
 
 impl SshTransport {
@@ -45,11 +52,20 @@ impl SshTransport {
             host_key_prompt,
             auth,
             ssh_config: SshConfig::load_default(),
+            credential_prompt: Arc::new(NoCredentialPrompt),
+            login_memory: Arc::default(),
+            connect_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTS)),
         }
     }
 
     pub fn with_ssh_config(mut self, ssh_config: SshConfig) -> Self {
         self.ssh_config = ssh_config;
+        self
+    }
+
+    /// Ask the user through `prompt` when a password, passphrase or other answer is needed.
+    pub fn with_credential_prompt(mut self, prompt: Arc<dyn CredentialPrompt>) -> Self {
+        self.credential_prompt = prompt;
         self
     }
 
@@ -64,14 +80,29 @@ impl SshTransport {
     fn make_handler(
         &self,
         spec: &ConnectionSpec,
-        prompt_waiting: Arc<AtomicUsize>,
+        attempt: Arc<Attempt>,
+        alive: watch::Sender<()>,
     ) -> ClientHandler {
         ClientHandler {
             host: spec.hostname.clone(),
             port: spec.port,
             known_hosts: self.known_hosts_for(spec),
             host_key_prompt: Arc::clone(&self.host_key_prompt),
-            prompt_waiting,
+            attempt,
+            forward_agent: self.forwarded_agent_socket(spec),
+            _alive: alive,
+        }
+    }
+
+    /// The local agent that `spec`'s host may use, if any.
+    fn forwarded_agent_socket(&self, spec: &ConnectionSpec) -> Option<PathBuf> {
+        match &spec.forward_agent {
+            ForwardAgent::No => None,
+            ForwardAgent::Yes => self.auth.agent_socket(),
+            ForwardAgent::Socket(s) => match s.strip_prefix('$') {
+                Some(name) => std::env::var_os(name).map(PathBuf::from),
+                None => Some(ssh_config::expand_tilde(s)),
+            },
         }
     }
 
@@ -132,7 +163,9 @@ impl SshTransport {
                 "ProxyJump chain exceeded maximum depth ({MAX_PROXY_JUMP_HOPS})"
             )));
         }
-        let hop = parse_jump_spec(raw, &self.ssh_config);
+        let mut hop = parse_jump_spec(raw, &self.ssh_config);
+        // Jump hosts only pass the connection on, so they never get to use the agent.
+        hop.forward_agent = ForwardAgent::No;
         for nested in &hop.proxy_jump {
             self.expand_jump_hop(nested, out, depth + 1)?;
         }
@@ -188,26 +221,10 @@ pub fn parse_jump_spec(raw: &str, ssh_config: &SshConfig) -> ConnectionSpec {
     spec
 }
 
-struct PromptWaitGuard(Arc<AtomicUsize>);
-
-impl PromptWaitGuard {
-    fn enter(counter: &Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::AcqRel);
-        Self(Arc::clone(counter))
-    }
-}
-
-impl Drop for PromptWaitGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Enforce an SSH handshake timeout while pausing the timer whenever the interactive
-/// host-key modal is open awaiting user input.
-async fn handshake_with_timeout<F, T>(
+/// Limit how long a step may take, not counting the time spent waiting for the user.
+async fn with_timeout<F, T>(
     fut: F,
-    prompt_waiting: Arc<AtomicUsize>,
+    attempt: &Attempt,
     timeout: Duration,
     timeout_msg: String,
 ) -> Result<T, TransportError>
@@ -221,7 +238,7 @@ where
         tokio::select! {
             res = &mut fut => return res,
             _ = tokio::time::sleep(step) => {
-                if prompt_waiting.load(Ordering::Acquire) == 0 {
+                if !attempt.is_waiting_for_user() {
                     elapsed += step;
                     if elapsed >= timeout {
                         return Err(TransportError::ConnectFailed(timeout_msg));
@@ -237,7 +254,10 @@ struct ClientHandler {
     port: u16,
     known_hosts: KnownHosts,
     host_key_prompt: Arc<dyn HostKeyPrompt>,
-    prompt_waiting: Arc<AtomicUsize>,
+    attempt: Arc<Attempt>,
+    forward_agent: Option<PathBuf>,
+    /// Dropped together with the handler, which tells the login that the connection is gone.
+    _alive: watch::Sender<()>,
 }
 
 impl client::Handler for ClientHandler {
@@ -253,12 +273,14 @@ impl client::Handler for ClientHandler {
         {
             HostKeyStatus::Trusted => Ok(true),
             HostKeyStatus::Unknown { fingerprint } => {
-                let decision = {
-                    let _guard = PromptWaitGuard::enter(&self.prompt_waiting);
-                    self.host_key_prompt
-                        .confirm_unknown_host(&self.host, self.port, &fingerprint)
-                        .await
-                };
+                let decision = self
+                    .attempt
+                    .wait_for_user(self.host_key_prompt.confirm_unknown_host(
+                        &self.host,
+                        self.port,
+                        &fingerprint,
+                    ))
+                    .await;
                 match decision {
                     HostKeyDecision::TrustAndSave => {
                         let _ = self.known_hosts.trust_and_save(
@@ -286,6 +308,31 @@ impl client::Handler for ClientHandler {
             }),
         }
     }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        tokio::spawn(serve_forwarded_agent(channel, self.forward_agent.clone()));
+        Ok(())
+    }
+}
+
+/// Connect a channel that the server opened to the local agent. A server can try this without
+/// being asked, so it only works if forwarding is on for this host.
+async fn serve_forwarded_agent(channel: russh::Channel<client::Msg>, socket: Option<PathBuf>) {
+    #[cfg(unix)]
+    if let Some(socket) = socket
+        && let Ok(mut agent) = tokio::net::UnixStream::connect(socket).await
+    {
+        let mut remote = channel.into_stream();
+        let _ = tokio::io::copy_bidirectional(&mut remote, &mut agent).await;
+        return;
+    }
+    #[cfg(not(unix))]
+    let _ = socket;
+    let _ = channel.close().await;
 }
 
 enum SessionCommand {
@@ -316,103 +363,6 @@ impl TransportHandle for SshHandle {
         let _ = self.tx.send(SessionCommand::Close);
         Ok(())
     }
-}
-
-async fn authenticate_session(
-    session: &mut client::Handle<ClientHandler>,
-    spec: &ConnectionSpec,
-    auth: &AuthConfig,
-) -> Result<(), TransportError> {
-    // 1. Try ssh-agent if SSH_AUTH_SOCK is present
-    #[cfg(unix)]
-    if auth.use_agent
-        && let Ok(sock) = std::env::var("SSH_AUTH_SOCK")
-        && let Ok(mut agent) = AgentClient::connect_uds(&sock).await
-        && let Ok(identities) = agent.request_identities().await
-    {
-        let hash_alg = session
-            .best_supported_rsa_hash()
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-        for pubkey in identities {
-            if let Ok(res) = session
-                .authenticate_publickey_with(&spec.user, pubkey, hash_alg, &mut agent)
-                .await
-                && res.success()
-            {
-                return Ok(());
-            }
-        }
-    }
-
-    // 2. Try configured identity files + standard defaults
-    let mut candidate_keys: Vec<PathBuf> = spec.identity_files.clone();
-    if candidate_keys.is_empty()
-        && let Some(home) = dirs::home_dir()
-    {
-        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
-            let p = home.join(".ssh").join(name);
-            if p.exists() {
-                candidate_keys.push(p);
-            }
-        }
-    }
-
-    let hash_alg = session
-        .best_supported_rsa_hash()
-        .await
-        .ok()
-        .flatten()
-        .flatten();
-    for key_path in candidate_keys {
-        if !key_path.exists() {
-            continue;
-        }
-        let key_res = russh::keys::load_secret_key(&key_path, None).or_else(|_| {
-            if let Some(pass) = auth.passphrase.as_ref() {
-                russh::keys::load_secret_key(&key_path, Some(pass.as_str()))
-            } else {
-                Err(russh::keys::Error::KeyIsEncrypted)
-            }
-        });
-        if let Ok(key) = key_res {
-            let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
-            if let Ok(res) = session
-                .authenticate_publickey(&spec.user, key_with_hash)
-                .await
-                && res.success()
-            {
-                return Ok(());
-            }
-        }
-    }
-
-    // 3. Password fallback
-    if let Some(password) = &auth.password {
-        let pw: Zeroizing<String> = password.clone();
-        let res = session
-            .authenticate_password(&spec.user, pw.as_str())
-            .await
-            .map_err(|e| TransportError::AuthFailed(e.to_string()))?;
-        if res.success() {
-            return Ok(());
-        }
-    }
-
-    // 4. None auth (useful for mock test servers)
-    if auth.allow_none_auth
-        && let Ok(res) = session.authenticate_none(&spec.user).await
-        && res.success()
-    {
-        return Ok(());
-    }
-
-    Err(TransportError::AuthFailed(format!(
-        "all authentication methods failed for {}@{}",
-        spec.user, spec.hostname
-    )))
 }
 
 /// Reject shell metacharacters in `ProxyCommand` token values (CVE-2023-51385 hardening).
@@ -670,6 +620,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl SshTransport {
+    #[allow(clippy::too_many_arguments)]
     async fn connect_stream_and_auth<S>(
         &self,
         spec: &ConnectionSpec,
@@ -678,16 +629,17 @@ impl SshTransport {
         auth_timeout_msg: String,
         err_prefix: Option<&str>,
         proxy_stderr: Option<ProxyStderr>,
+        attempt: &Arc<Attempt>,
     ) -> Result<client::Handle<ClientHandler>, TransportError>
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let cfg = self.make_client_config(spec);
-        let prompt = Arc::new(AtomicUsize::new(0));
-        let handler = self.make_handler(spec, Arc::clone(&prompt));
-        let mut session = match handshake_with_timeout(
+        let (alive_tx, alive) = watch::channel(());
+        let handler = self.make_handler(spec, Arc::clone(attempt), alive_tx);
+        let mut session = match with_timeout(
             client::connect_stream(cfg, stream, handler),
-            prompt,
+            attempt,
             HANDSHAKE_TIMEOUT,
             handshake_timeout_msg,
         )
@@ -704,12 +656,15 @@ impl SshTransport {
                 });
             }
         };
-        tokio::time::timeout(
-            AUTH_TIMEOUT,
-            authenticate_session(&mut session, spec, &self.auth),
-        )
-        .await
-        .map_err(|_| TransportError::ConnectFailed(auth_timeout_msg))??;
+        let ctx = LoginContext {
+            spec,
+            auth: &self.auth,
+            prompt: self.credential_prompt.as_ref(),
+            memory: &self.login_memory,
+            attempt,
+        };
+        let login = Login::new(ctx, &mut session, alive).run();
+        with_timeout(login, attempt, AUTH_TIMEOUT, auth_timeout_msg).await?;
         Ok(session)
     }
 }
@@ -790,6 +745,28 @@ impl Transport for SshTransport {
         spec: &ConnectionSpec,
         initial_size: PtySize,
     ) -> Result<TransportSession, TransportError> {
+        let attempt = Arc::new(Attempt::new(Arc::clone(&self.connect_slots)));
+        loop {
+            attempt.take_slot().await;
+            let res = self.connect_once(spec, initial_size, &attempt).await;
+            attempt.release_slot();
+            // Servers hang up on a login that takes too long. The user has answered by now, so
+            // connect again and use the answer.
+            if res.is_err() && attempt.take_expired() {
+                continue;
+            }
+            return res;
+        }
+    }
+}
+
+impl SshTransport {
+    async fn connect_once(
+        &self,
+        spec: &ConnectionSpec,
+        initial_size: PtySize,
+        attempt: &Arc<Attempt>,
+    ) -> Result<TransportSession, TransportError> {
         let mut jump_sessions: Vec<client::Handle<ClientHandler>> = Vec::new();
 
         let session = if !spec.proxy_jump.is_empty() {
@@ -808,6 +785,7 @@ impl Transport for SshTransport {
                             auth_timeout_msg,
                             Some(&prefix),
                             Some(stderr),
+                            attempt,
                         )
                         .await?
                     } else {
@@ -840,6 +818,7 @@ impl Transport for SshTransport {
                             auth_timeout_msg,
                             Some(&prefix),
                             None,
+                            attempt,
                         )
                         .await?
                     }
@@ -862,6 +841,7 @@ impl Transport for SshTransport {
                         auth_timeout_msg,
                         Some(&prefix),
                         None,
+                        attempt,
                     )
                     .await?
                 };
@@ -889,6 +869,7 @@ impl Transport for SshTransport {
                 format!("SSH auth to '{}:{}' timed out", spec.hostname, spec.port),
                 None,
                 None,
+                attempt,
             )
             .await?
         } else if let Some(proxy_cmd) = &spec.proxy_command {
@@ -900,6 +881,7 @@ impl Transport for SshTransport {
                 format!("SSH auth to '{}' timed out", spec.alias),
                 Some("ProxyCommand failed"),
                 Some(stderr),
+                attempt,
             )
             .await?
         } else {
@@ -918,6 +900,7 @@ impl Transport for SshTransport {
                 format!("SSH auth to {addr} timed out"),
                 None,
                 None,
+                attempt,
             )
             .await?
         };
@@ -926,6 +909,13 @@ impl Transport for SshTransport {
             .channel_open_session()
             .await
             .map_err(|e| TransportError::Protocol(e.to_string()))?;
+
+        if self.forwarded_agent_socket(spec).is_some() {
+            channel
+                .agent_forward(false)
+                .await
+                .map_err(|e| TransportError::Protocol(e.to_string()))?;
+        }
 
         channel
             .request_pty(
@@ -972,6 +962,8 @@ mod tests {
             port: 2222,
             user: user.to_string(),
             identity_files: Vec::new(),
+            identities_only: false,
+            forward_agent: ForwardAgent::No,
             proxy_jump: Vec::new(),
             proxy_command: None,
             user_known_hosts_file: None,

@@ -1,5 +1,7 @@
+pub mod credentials;
 pub mod known_hosts;
 pub mod local_pty;
+mod login;
 pub mod mock_server;
 pub mod ssh;
 pub mod ssh_config;
@@ -10,12 +12,16 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
+pub use credentials::{
+    ChannelCredentialPrompt, CredentialChallenge, CredentialField, CredentialPrompt,
+    CredentialPurpose, CredentialReply, CredentialRequest, NoCredentialPrompt,
+};
 pub use known_hosts::{HostKeyStatus, KnownHosts};
 pub use local_pty::LocalPtyTransport;
 pub use ssh::SshTransport;
-pub use ssh_config::{ResolvedHost, SshConfig};
+pub use ssh_config::{ForwardAgent, ResolvedHost, SshConfig};
 
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -65,6 +71,9 @@ pub struct ConnectionSpec {
     pub port: u16,
     pub user: String,
     pub identity_files: Vec<PathBuf>,
+    /// Only offer the keys in `identity_files`, even if the agent holds more.
+    pub identities_only: bool,
+    pub forward_agent: ForwardAgent,
     pub proxy_jump: Vec<String>,
     pub proxy_command: Option<String>,
     pub user_known_hosts_file: Option<PathBuf>,
@@ -79,6 +88,8 @@ impl From<ResolvedHost> for ConnectionSpec {
             port: r.port,
             user: r.user,
             identity_files: r.identity_files,
+            identities_only: r.identities_only,
+            forward_agent: r.forward_agent,
             proxy_jump: r.proxy_jump,
             proxy_command: r.proxy_command,
             user_known_hosts_file: r.user_known_hosts_file,
@@ -90,19 +101,31 @@ impl From<ResolvedHost> for ConnectionSpec {
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     pub use_agent: bool,
+    /// The agent to use instead of the one in `SSH_AUTH_SOCK`.
+    pub agent_socket: Option<PathBuf>,
     pub passphrase: Option<Zeroizing<String>>,
     pub password: Option<Zeroizing<String>>,
-    pub allow_none_auth: bool,
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             use_agent: true,
+            agent_socket: None,
             passphrase: None,
             password: None,
-            allow_none_auth: false,
         }
+    }
+}
+
+impl AuthConfig {
+    pub(crate) fn agent_socket(&self) -> Option<PathBuf> {
+        if !self.use_agent {
+            return None;
+        }
+        self.agent_socket
+            .clone()
+            .or_else(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from))
     }
 }
 

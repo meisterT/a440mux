@@ -4,6 +4,7 @@ pub mod config;
 mod draw_ui;
 mod keymap;
 pub mod layout;
+mod login_dialog;
 pub mod renderer;
 mod text_input;
 pub mod theme;
@@ -17,13 +18,13 @@ use fleet_core::{
     ViewMode, ViewportDiffer, query_launcher, row_to_string,
 };
 use fleet_inventory::SshConfigInventory;
-use fleet_transport::{HostKeyChallenge, HostKeyDecision};
+use fleet_transport::{CredentialChallenge, HostKeyChallenge, HostKeyDecision};
 use fleet_vt::CellWidth;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowId};
@@ -32,6 +33,7 @@ use crate::atlas::GlyphAtlas;
 use crate::config::AppConfig;
 use crate::keymap::encode_key_for_session;
 use crate::layout::{FILMSTRIP_ROW_H, FrameLayout, PaneLayout, Rect};
+use crate::login_dialog::{LoginAction, LoginDialog};
 use crate::renderer::{DrawList, GpuRenderer};
 use crate::text_input::TextInput;
 use crate::theme::{Theme, ThemeKind};
@@ -43,6 +45,31 @@ pub struct CliOverrides {
     pub max_cols: Option<usize>,
     pub max_rows: Option<usize>,
     pub is_local_mode: bool,
+}
+
+/// Questions from connections that the user has to answer in a dialog.
+#[derive(Default)]
+pub struct Prompts {
+    pub host_keys: Option<mpsc::UnboundedReceiver<HostKeyChallenge>>,
+    pub credentials: Option<mpsc::UnboundedReceiver<CredentialChallenge>>,
+}
+
+/// Pass everything from `rx` on, waking up the UI each time.
+fn forward_to_ui<T: Send + 'static>(
+    rt: &Runtime,
+    mut rx: mpsc::UnboundedReceiver<T>,
+    proxy: EventLoopProxy<UserEvent>,
+) -> mpsc::UnboundedReceiver<T> {
+    let (tx, out_rx) = mpsc::unbounded_channel();
+    rt.spawn(async move {
+        while let Some(item) = rx.recv().await {
+            if tx.send(item).is_err() {
+                break;
+            }
+            let _ = proxy.send_event(UserEvent::Wake);
+        }
+    });
+    out_rx
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -161,6 +188,9 @@ pub struct FleetApp {
     pub(crate) pending_challenges: VecDeque<HostKeyChallenge>,
     pub(crate) challenge_shown_at: Option<Instant>,
     pub(crate) host_key_buttons: Vec<(Rect, Option<HostKeyDecision>)>,
+    credential_rx: Option<mpsc::UnboundedReceiver<CredentialChallenge>>,
+    pub(crate) login_dialog: Option<LoginDialog>,
+    pub(crate) login_buttons: Vec<(Rect, LoginAction)>,
     pub(crate) hud_buttons: Vec<HudButton>,
     pub(crate) launcher_modal_rect: Option<Rect>,
     pub(crate) launcher_row_hits: Vec<(Rect, LauncherAction)>,
@@ -189,39 +219,40 @@ pub struct FleetApp {
 impl FleetApp {
     pub fn run(
         rt: Runtime,
-        mut fleet: FleetManager,
+        fleet: FleetManager,
         persisted_cfg: AppConfig,
         overrides: CliOverrides,
-        host_key_rx: Option<mpsc::UnboundedReceiver<HostKeyChallenge>>,
+        prompts: Prompts,
     ) -> anyhow::Result<()> {
+        let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+        let proxy = event_loop.create_proxy();
+
+        let mut app = Self::new(rt, fleet, persisted_cfg, overrides);
+        app.host_key_rx = prompts
+            .host_keys
+            .map(|rx| forward_to_ui(&app.rt, rx, proxy.clone()));
+        app.credential_rx = prompts
+            .credentials
+            .map(|rx| forward_to_ui(&app.rt, rx, proxy.clone()));
+        app.fleet.set_wake_callback(Arc::new(move || {
+            let _ = proxy.send_event(UserEvent::Wake);
+        }));
+
+        app.fleet.spawn_connect_all(app.rt.handle());
+        event_loop.run_app(&mut app)?;
+        Ok(())
+    }
+
+    fn new(
+        rt: Runtime,
+        fleet: FleetManager,
+        persisted_cfg: AppConfig,
+        overrides: CliOverrides,
+    ) -> Self {
         let theme_name = overrides.theme.as_deref().unwrap_or(&persisted_cfg.theme);
         let theme_kind = ThemeKind::from_str_opt(theme_name).unwrap_or(ThemeKind::TokyoDay);
         let theme = Theme::from_kind(theme_kind);
         apply_theme_to_fleet(&fleet, &theme);
-
-        let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-        let proxy = event_loop.create_proxy();
-
-        let wake_proxy = proxy.clone();
-        fleet.set_wake_callback(Arc::new(move || {
-            let _ = wake_proxy.send_event(UserEvent::Wake);
-        }));
-
-        let forwarded_hk_rx = host_key_rx.map(|mut rx| {
-            let (tx, out_rx) = mpsc::unbounded_channel();
-            let hk_proxy = proxy.clone();
-            rt.spawn(async move {
-                while let Some(ch) = rx.recv().await {
-                    if tx.send(ch).is_err() {
-                        break;
-                    }
-                    let _ = hk_proxy.send_event(UserEvent::Wake);
-                }
-            });
-            out_rx
-        });
-
-        fleet.spawn_connect_all(rt.handle());
 
         let max_cols = overrides.max_cols.unwrap_or(persisted_cfg.max_cols).max(1);
         let max_rows = overrides.max_rows.unwrap_or(persisted_cfg.max_rows).max(1);
@@ -229,7 +260,7 @@ impl FleetApp {
         let font_size = persisted_cfg.font_size.clamp(8.0, 28.0);
 
         let font_family = persisted_cfg.font_family.clone();
-        let mut app = Self {
+        Self {
             rt,
             fleet,
             app_cfg: persisted_cfg,
@@ -267,10 +298,13 @@ impl FleetApp {
             status_toast: None,
             last_click: None,
             content_click: None,
-            host_key_rx: forwarded_hk_rx,
+            host_key_rx: None,
             pending_challenges: VecDeque::new(),
             challenge_shown_at: None,
             host_key_buttons: Vec::new(),
+            credential_rx: None,
+            login_dialog: None,
+            login_buttons: Vec::new(),
             hud_buttons: Vec::new(),
             launcher_modal_rect: None,
             launcher_row_hits: Vec::new(),
@@ -294,13 +328,12 @@ impl FleetApp {
             challenge_grace_armed: false,
             quit_confirm_at: None,
             should_quit: false,
-        };
-        event_loop.run_app(&mut app)?;
-        Ok(())
+        }
     }
 
     pub(crate) fn is_modal_open(&self) -> bool {
         !self.pending_challenges.is_empty()
+            || self.login_dialog.is_some()
             || self.show_help
             || self.input_focus == InputFocus::Launcher
     }
@@ -427,6 +460,15 @@ impl FleetApp {
         }
         if self.pending_challenges.is_empty() {
             self.challenge_shown_at = None;
+        }
+        if self.login_dialog.as_ref().is_some_and(|d| d.is_stale()) {
+            self.login_dialog = None;
+        }
+        if self.login_dialog.is_none()
+            && let Some(rx) = &mut self.credential_rx
+            && let Ok(challenge) = rx.try_recv()
+        {
+            self.login_dialog = Some(LoginDialog::new(challenge));
         }
         if self.input_focus != InputFocus::SearchBar {
             self.fleet.end_search();
@@ -671,6 +713,18 @@ impl FleetApp {
         }
     }
 
+    fn resolve_login(&mut self, action: LoginAction) {
+        if action == LoginAction::Paste {
+            if let Some(text) = self.read_clipboard_raw()
+                && let Some(dialog) = &mut self.login_dialog
+            {
+                dialog.paste(&text);
+            }
+        } else if let Some(dialog) = self.login_dialog.take() {
+            dialog.finish(action);
+        }
+    }
+
     fn paste_text_to_targets(&mut self, targets: &[SessionId], text: &str) {
         let sanitized = text.replace('\x1b', "");
         if sanitized.is_empty() {
@@ -790,7 +844,19 @@ impl FleetApp {
             return;
         }
 
-        // 2. Help overlay (matches draw_modals priority: HostKey > Help > Launcher)
+        let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
+        let shift = self.modifiers.shift_key();
+        let alt = self.modifiers.alt_key();
+
+        // 2. Login dialog
+        if let Some(dialog) = &mut self.login_dialog {
+            if let Some(action) = dialog.handle_key(key, ctrl, shift, text, repeat) {
+                self.resolve_login(action);
+            }
+            return;
+        }
+
+        // 3. Help overlay (matches draw_modals priority: HostKey > Login > Help > Launcher)
         if self.show_help {
             if !repeat
                 && (matches!(key, Key::Named(NamedKey::Escape | NamedKey::F1))
@@ -805,11 +871,7 @@ impl FleetApp {
             return;
         }
 
-        let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
-        let shift = self.modifiers.shift_key();
-        let alt = self.modifiers.alt_key();
-
-        // 3. Fuzzy Launcher modal
+        // 4. Fuzzy Launcher modal
         if self.input_focus == InputFocus::Launcher {
             if ctrl
                 && shift
@@ -852,7 +914,7 @@ impl FleetApp {
             return;
         }
 
-        // 4. Alt+Arrows spatial focus & Alt+1/2 view switching
+        // 5. Alt+Arrows spatial focus & Alt+1/2 view switching
         if alt && !ctrl && self.input_focus == InputFocus::Terminal {
             match key {
                 Key::Named(NamedKey::ArrowLeft) => {
@@ -893,12 +955,12 @@ impl FleetApp {
             }
         }
 
-        // 5. Global App Shortcuts (Ctrl+Alt, Ctrl+zoom/page, Ctrl+Shift)
+        // 6. Global App Shortcuts (Ctrl+Alt, Ctrl+zoom/page, Ctrl+Shift)
         if ctrl && self.handle_global_shortcut(key, shift, alt, repeat) {
             return;
         }
 
-        // 6. Search Bar editing
+        // 7. Search Bar editing
         if self.input_focus == InputFocus::SearchBar {
             match key {
                 Key::Named(NamedKey::Escape) => self.input_focus = InputFocus::Terminal,
@@ -912,7 +974,7 @@ impl FleetApp {
             return;
         }
 
-        // 7. Per-target raw keystroke forwarding
+        // 8. Per-target raw keystroke forwarding
         let mut any_sent = false;
         for id in self.fleet.target_session_ids() {
             let bytes = encode_key_for_session(
@@ -1380,6 +1442,14 @@ impl FleetApp {
                     break;
                 }
             }
+        } else if self.login_dialog.is_some() {
+            for (i, (r, _)) in self.login_buttons.iter().enumerate() {
+                if r.contains(mx, my) {
+                    icon = CursorIcon::Pointer;
+                    sig = 150 + i as u64;
+                    break;
+                }
+            }
         } else if self.show_help {
             icon = CursorIcon::Pointer;
         } else if self.input_focus == InputFocus::Launcher {
@@ -1553,6 +1623,13 @@ impl FleetApp {
                     self.resolve_host_key_decision(dec);
                     return;
                 }
+            }
+            return;
+        }
+        if self.login_dialog.is_some() {
+            let hit = self.login_buttons.iter().find(|(r, _)| r.contains(mx, my));
+            if let Some(&(_, action)) = hit {
+                self.resolve_login(action);
             }
             return;
         }
@@ -1837,7 +1914,10 @@ impl ApplicationHandler<UserEvent> for FleetApp {
                     return;
                 }
                 let (mx, my) = self.cursor_pos;
-                if !self.pending_challenges.is_empty() || self.show_help {
+                if !self.pending_challenges.is_empty()
+                    || self.login_dialog.is_some()
+                    || self.show_help
+                {
                     return;
                 }
                 if self.input_focus == InputFocus::Launcher {

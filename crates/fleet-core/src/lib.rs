@@ -403,7 +403,7 @@ impl FleetManager {
             guard.state = ConnectionState::Connecting;
             guard.waiting_for_password = false;
             guard.last_exit_code = None;
-            guard.terminal.reset_transient_integration();
+            guard.terminal.prepare_for_reconnect();
             (guard.handle.take(), guard.pty_size, guard.generation)
         };
         if let Some(old) = old_handle {
@@ -457,7 +457,7 @@ impl FleetManager {
             guard.state = ConnectionState::Connecting;
             guard.waiting_for_password = false;
             guard.last_exit_code = None;
-            guard.terminal.reset_transient_integration();
+            guard.terminal.prepare_for_reconnect();
             (guard.handle.take(), guard.pty_size, guard.generation)
         };
         if let Some(old) = old_handle {
@@ -976,5 +976,32 @@ mod tests {
         sent.lock().unwrap().clear();
         mgr.send_raw_bytes(b"rm -rf /tmp/test\r");
         assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reconnect_starts_with_clean_terminal_modes() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(RecordingTransport { sent });
+        let mut mgr = FleetManager::new(transport, make_hosts(), PtySize::default(), 500).unwrap();
+        mgr.connect_all().await;
+        let (awaited, spawned) = (SessionId(0), SessionId(1));
+        for id in [awaited, spawned] {
+            let session = mgr.session(id).unwrap();
+            session
+                .inner
+                .lock()
+                .unwrap()
+                .terminal
+                .write_bytes(b"\x1b[?1049h\x1b[?2004h\x1b[>1u");
+            assert!(session.is_alternate_screen() && session.is_bracketed_paste());
+        }
+
+        mgr.reconnect_session(awaited).await.unwrap();
+        mgr.spawn_reconnect_session(&tokio::runtime::Handle::current(), spawned);
+
+        for id in [awaited, spawned] {
+            let session = mgr.session(id).unwrap();
+            assert!(!session.is_alternate_screen() && !session.is_bracketed_paste());
+        }
     }
 }

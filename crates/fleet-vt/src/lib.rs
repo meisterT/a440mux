@@ -171,6 +171,22 @@ unsafe extern "C" fn write_pty_trampoline(
     out.push(bytes.to_vec());
 }
 
+/// Puts modes, margins, cursor shape and text attributes back to their defaults. Palette changes
+/// and tab stops are left alone. Modes a library version does not know are ignored by it.
+const RESET_MODES: &[u8] = concat!(
+    "\x1b[2;4;20l\x1b[12h", // KAM, insert, linefeed; send/receive
+    // 40 comes before 3: DECCOLM would clear the screen while mode 40 is on.
+    "\x1b[?40l\x1b[?1;3;4;5;6;8;9;12;45;66;67;69l",
+    "\x1b[?1000;1002;1003;1004;1005;1006;1015;1016l", // mouse and focus reporting
+    "\x1b[?1039;1045;2004;2026;2027;2031;2033;2048;5522;9001l",
+    "\x1b[?7;25;1007;1035;1036h", // on by default
+    "\x1b[>4;0m",                 // modifyOtherKeys
+    "\x1b[r",                     // scroll region
+    "\x1b[0 q",                   // cursor shape
+    "\x1b[0m\x1b(B\x1b)B\x0f",    // colours, character sets
+)
+.as_bytes();
+
 /// Safe RAII wrapper around a `libghostty-vt` terminal instance and its render state.
 pub struct Terminal {
     raw: sys::GhosttyTerminal,
@@ -339,9 +355,12 @@ impl Terminal {
             return;
         }
         self.osc133.feed(data);
-        unsafe {
-            sys::ghostty_terminal_vt_write(self.raw, data.as_ptr(), data.len());
-        }
+        self.vt_write(data);
+    }
+
+    fn vt_write(&mut self, data: &[u8]) {
+        // SAFETY: `self.raw` is live and `data` is only read during the call.
+        unsafe { sys::ghostty_terminal_vt_write(self.raw, data.as_ptr(), data.len()) }
     }
 
     /// Drain any pending terminal query responses (DSR `CSI 6 n`, DECRQM, OSC 10/11, etc.) to send back to the PTY.
@@ -350,8 +369,31 @@ impl Terminal {
         unsafe { std::mem::take(&mut *self.pty_replies) }
     }
 
-    /// Reset transient shell/prompt parser state on SSH reconnect without wiping scrollback.
-    pub fn reset_transient_integration(&mut self) {
+    /// Get ready for a new shell on the same terminal after a reconnect.
+    ///
+    /// Whatever ran on the old connection had no chance to clean up, so undo the modes it may have
+    /// left behind (alternate screen, bracketed paste, Kitty keyboard, ...). Unlike [`reset`],
+    /// this keeps the scrollback and the visible text of the primary screen.
+    ///
+    /// [`reset`]: Self::reset
+    pub fn prepare_for_reconnect(&mut self) {
+        // CAN aborts an escape sequence that was cut off mid-way. The Kitty keyboard flags are a
+        // stack per screen, so clear them on both; popping more than its depth empties it.
+        self.vt_write(b"\x18\x1b[<99u");
+        if self.is_alternate_screen() {
+            // Only 1049 saved the primary screen's cursor; leaving through it without a saved
+            // cursor would jump to the top left and let the new shell overwrite old output.
+            if self.mode(1049) {
+                self.vt_write(b"\x1b[?1049l");
+            }
+            self.vt_write(b"\x1b[?1047l\x1b[?47l\x1b[<99u");
+        }
+
+        // Resetting the margins and origin mode homes the cursor.
+        let (x, y) = self.cursor_position();
+        self.vt_write(RESET_MODES);
+        self.vt_write(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes());
+
         // SAFETY: `&mut self` guarantees exclusive access while libghostty-vt is not executing a callback.
         unsafe { (*self.pty_replies).clear() };
         self.osc133.reset_transient();
@@ -967,6 +1009,83 @@ mod tests {
             .encode_key(sys::GHOSTTY_KEY_ARROW_UP, 0, 0, None, None, false)
             .unwrap();
         assert_eq!(up_app, b"\x1bOA");
+    }
+
+    /// Every mode either library version knows, except save-cursor (1048), which holds no state.
+    fn all_modes(term: &Terminal) -> Vec<(u16, bool)> {
+        const ANSI: u16 = 1 << 15;
+        [2, 4, 12, 20]
+            .map(|m| m | ANSI)
+            .into_iter()
+            .chain([
+                1, 3, 4, 5, 6, 7, 8, 9, 12, 25, 40, 45, 47, 66, 67, 69, 1000, 1002, 1003, 1004,
+                1005, 1006, 1007, 1015, 1016, 1035, 1036, 1039, 1045, 1047, 1049, 2004, 2026, 2027,
+                2031, 2033, 2048, 5522, 9001,
+            ])
+            .map(|m| (m, term.mode(m)))
+            .collect()
+    }
+
+    fn ctrl_c(term: &mut Terminal) -> Vec<u8> {
+        let key = sys::GHOSTTY_KEY_A + 2;
+        term.encode_key(key, sys::GHOSTTY_MODS_CTRL, 0, None, Some('c'), false)
+            .unwrap()
+    }
+
+    #[test]
+    fn reconnect_restores_default_modes_and_keeps_text() {
+        let fresh = all_modes(&Terminal::new(80, 24, 100).unwrap());
+        for alt_screen in [None, Some(47), Some(1047), Some(1049)] {
+            let mut term = Terminal::new(80, 24, 100).unwrap();
+            for i in 0..40 {
+                term.write_bytes(format!("line {i}\r\n").as_bytes());
+            }
+            term.write_bytes(b"user@web-01:~$ vim");
+            let text = term.plain_text(false).unwrap();
+            let cursor = term.cursor_position();
+
+            // Flip every mode, except those that move the cursor or clear the screen by themselves.
+            for &(mode, on) in &fresh {
+                let (num, prefix) = (mode & 0x7fff, if mode >> 15 == 1 { "" } else { "?" });
+                if prefix == "?" && [3, 6, 47, 1047, 1049].contains(&num) {
+                    continue;
+                }
+                let action = if on { 'l' } else { 'h' };
+                term.write_bytes(format!("\x1b[{prefix}{num}{action}").as_bytes());
+            }
+            term.write_bytes(b"\x1b[>1u");
+            if let Some(mode) = alt_screen {
+                term.write_bytes(format!("\x1b[?{mode}h\x1b[>5u\x1b[?6h").as_bytes());
+                term.write_bytes(b"\x1b[2J\x1b[5;10r\x1b[31;7mfile contents");
+                assert!(term.is_alternate_screen());
+            }
+            assert!(term.is_bracketed_paste());
+            assert_ne!(ctrl_c(&mut term), b"\x03");
+            term.write_bytes(b"\x1b]0;title cut off by the lost conn");
+
+            term.prepare_for_reconnect();
+
+            assert!(!term.is_alternate_screen(), "{alt_screen:?}");
+            assert_eq!(all_modes(&term), fresh, "{alt_screen:?}");
+            assert_eq!(ctrl_c(&mut term), b"\x03", "{alt_screen:?}");
+            assert_eq!(term.plain_text(false).unwrap(), text, "{alt_screen:?}");
+            assert!(term.take_pty_replies().is_empty());
+            if matches!(alt_screen, Some(47 | 1047)) {
+                continue; // These share the cursor between the screens instead of saving it.
+            }
+            assert_eq!(term.cursor_position(), cursor, "{alt_screen:?}");
+
+            // The new shell scrolls the whole screen and prints in default colours.
+            term.write_bytes(b"\r\nnew shell");
+            assert!(term.plain_text(false).unwrap().ends_with("new shell"));
+            let snap = term.snapshot().unwrap();
+            let cell = snap
+                .rows_data
+                .iter()
+                .flat_map(|r| &r.cells)
+                .rfind(|c| c.text == "w");
+            assert!(cell.is_some_and(|c| !c.inverse && c.fg == term.default_fg));
+        }
     }
 
     #[test]

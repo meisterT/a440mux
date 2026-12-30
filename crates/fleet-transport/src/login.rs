@@ -226,7 +226,7 @@ impl<'a, H: client::Handler> Login<'a, H> {
         #[cfg(unix)]
         if let Some(sock) = self.ctx.auth.agent_socket()
             && let Ok(mut agent) = AgentClient::connect_uds(&sock).await
-            && let Ok(identities) = agent.request_identities().await
+            && let Ok(identities) = agent_identities(&sock).await
         {
             // Keys named in the config go first: servers only allow a few tries.
             let is_configured = |key: &PublicKey| {
@@ -799,6 +799,55 @@ impl russh::Signer for FileSigner<'_> {
     }
 }
 
+/// List the agent's keys, skipping ones russh can't parse.
+/// russh's own `request_identities` fails the whole list on a single unknown key
+/// type (e.g. ssh-mldsa44-ed25519), which disabled agent auth entirely.
+#[cfg(unix)]
+async fn agent_identities(sock: &Path) -> std::io::Result<Vec<PublicKey>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const REQUEST_IDENTITIES: u8 = 11;
+    const IDENTITIES_ANSWER: u8 = 12;
+    // The same limit as OpenSSH.
+    const MAX_ANSWER: usize = 256 * 1024;
+    let mut stream = tokio::net::UnixStream::connect(sock).await?;
+    stream.write_all(&[0, 0, 0, 1, REQUEST_IDENTITIES]).await?;
+    let len = stream.read_u32().await? as usize;
+    if len > MAX_ANSWER {
+        return Err(std::io::Error::other("agent answer too long"));
+    }
+    let mut buf = vec![0u8; len];
+    stream.read_exact(&mut buf).await?;
+    Ok(parse_identities_answer(&buf, IDENTITIES_ANSWER))
+}
+
+#[cfg(unix)]
+fn parse_identities_answer(buf: &[u8], answer: u8) -> Vec<PublicKey> {
+    fn take<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let n = u32::from_be_bytes(r.get(..4)?.try_into().ok()?) as usize;
+        let field = r.get(4..4 + n)?;
+        *r = &r[4 + n..];
+        Some(field)
+    }
+    let mut keys = Vec::new();
+    let Some((&code, mut r)) = buf.split_first() else {
+        return keys;
+    };
+    if code != answer || r.len() < 4 {
+        return keys;
+    }
+    let count = u32::from_be_bytes([r[0], r[1], r[2], r[3]]);
+    r = &r[4..];
+    for _ in 0..count {
+        let (Some(blob), Some(_comment)) = (take(&mut r), take(&mut r)) else {
+            break;
+        };
+        if let Ok(k) = russh::keys::key::parse_public_key(blob) {
+            keys.push(k);
+        }
+    }
+    keys
+}
+
 #[cfg(unix)]
 struct AgentSigner<'a> {
     agent: &'a mut AgentClient<tokio::net::UnixStream>,
@@ -850,6 +899,35 @@ mod tests {
         }
         assert!(!is_password_question(&question("Password: ", true)));
         assert!(!is_password_question(&[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_answer_skips_unknown_key_types() {
+        fn field(out: &mut Vec<u8>, b: &[u8]) {
+            out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+            out.extend_from_slice(b);
+        }
+        // ed25519 public key blob: string "ssh-ed25519" + string 32-byte key
+        let mut ed = Vec::new();
+        field(&mut ed, b"ssh-ed25519");
+        field(&mut ed, &[7u8; 32]);
+        let mut unknown = Vec::new();
+        field(&mut unknown, b"ssh-mldsa44-ed25519");
+        field(&mut unknown, &[1u8; 16]);
+
+        let mut buf = vec![12u8];
+        buf.extend_from_slice(&3u32.to_be_bytes());
+        for blob in [&unknown, &ed, &unknown] {
+            field(&mut buf, blob);
+            field(&mut buf, b"comment");
+        }
+        let keys = parse_identities_answer(&buf, 12);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].algorithm(), russh::keys::Algorithm::Ed25519);
+        // truncated / wrong message code must not panic
+        assert!(parse_identities_answer(&buf[..10], 12).is_empty());
+        assert!(parse_identities_answer(&[5], 12).is_empty());
     }
 
     #[test]

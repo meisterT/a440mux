@@ -26,6 +26,11 @@ or direct
 targets.
 .SH OPTIONS
 .TP
+.BI "\-l, \-\-user" " USER"
+Log in as \fIUSER\fR on every host, overriding the user from
+.IR ~/.ssh/config ,
+the Ansible inventory, or a \fIuser@\fR prefix.
+.TP
 .BI \-\-local " N"
 Launch \fIN\fR local PTY shells instead of SSH connections.
 .TP

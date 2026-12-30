@@ -38,6 +38,10 @@ struct Cli {
     /// SSH host aliases (resolved via ~/.ssh/config) or [user@]host[:port] targets
     hosts: Vec<String>,
 
+    /// Log in as this user on every host (overrides ssh config / inventory)
+    #[arg(short = 'l', long)]
+    user: Option<String>,
+
     /// Launch N local PTY panes instead of SSH (great for local testing & demos)
     #[arg(long)]
     local: Option<usize>,
@@ -113,6 +117,9 @@ fn main() -> anyhow::Result<()> {
             if !cli.hosts.is_empty() {
                 let ssh_inv = SshConfigInventory::load_default();
                 hosts.extend(cli.hosts.iter().map(|h| ssh_inv.resolve_host(h)));
+            }
+            if let Some(u) = &cli.user {
+                hosts.iter_mut().for_each(|h| h.user = u.clone());
             }
             let (t, prompts) = make_ssh_transport(cli.tofu);
             (t, hosts, prompts, false)

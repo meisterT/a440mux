@@ -21,8 +21,9 @@ highlights the misbehaving hosts so you can isolate and fix them.
 ## What it does
 
 - Speaks SSH directly via `russh`, reading `~/.ssh/config` (including
-  `ProxyJump`, `Include`, `IdentitiesOnly`, and `ForwardAgent`), and verifying
-  `~/.ssh/known_hosts` with an interactive prompt or `--tofu`.
+  `ProxyJump`, `Include`, `IdentitiesOnly`, `IdentityAgent`, and
+  `ForwardAgent`), and verifying `~/.ssh/known_hosts` with an interactive prompt
+  or `--tofu`.
 - Logs in with `ssh-agent`, identity files, passwords, or one-time codes. It
   asks for passwords and key passphrases when needed, and one password can be
   used for all hosts that ask (`Ctrl+Enter`).

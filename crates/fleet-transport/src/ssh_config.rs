@@ -32,6 +32,7 @@ pub struct HostBlock {
     pub port: Option<u16>,
     pub identity_files: Vec<PathBuf>,
     pub identities_only: Option<bool>,
+    pub identity_agent: Option<String>,
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub user_known_hosts_file: Option<String>,
@@ -47,6 +48,7 @@ pub struct ResolvedHost {
     pub port: u16,
     pub identity_files: Vec<PathBuf>,
     pub identities_only: bool,
+    pub identity_agent: Option<String>,
     pub proxy_jump: Vec<String>,
     pub proxy_command: Option<String>,
     pub user_known_hosts_file: Option<PathBuf>,
@@ -245,6 +247,11 @@ impl SshConfig {
                             Some(unquote_outer(val).eq_ignore_ascii_case("yes"));
                     }
                 }
+                "identityagent" => {
+                    if block.identity_agent.is_none() {
+                        block.identity_agent = Some(unquote_outer(val).to_string());
+                    }
+                }
                 "serveraliveinterval" => {
                     if block.server_alive_interval.is_none()
                         && let Ok(secs) = unquote_outer(val).parse::<u64>()
@@ -272,6 +279,7 @@ impl SshConfig {
         let mut user_known_hosts_file: Option<String> = None;
         let mut forward_agent: Option<ForwardAgent> = None;
         let mut identities_only: Option<bool> = None;
+        let mut identity_agent: Option<String> = None;
         let mut server_alive_interval: Option<u64> = None;
 
         for block in &self.blocks {
@@ -308,6 +316,9 @@ impl SshConfig {
             }
             if identities_only.is_none() {
                 identities_only = block.identities_only;
+            }
+            if identity_agent.is_none() {
+                identity_agent = block.identity_agent.clone();
             }
             if server_alive_interval.is_none() {
                 server_alive_interval = block.server_alive_interval;
@@ -360,6 +371,7 @@ impl SshConfig {
             port: resolved_port,
             identity_files,
             identities_only: identities_only.unwrap_or(false),
+            identity_agent,
             proxy_jump: jumps,
             proxy_command: resolved_proxy_cmd,
             user_known_hosts_file: resolved_known_hosts,
@@ -430,6 +442,14 @@ fn first_path_token(s: &str) -> Option<&str> {
         (!tok.is_empty()).then_some(tok)
     } else {
         s.split_whitespace().next().filter(|t| !t.is_empty())
+    }
+}
+
+/// The agent socket at a path, or in the variable `$NAME`.
+pub(crate) fn agent_socket_path(value: &str) -> Option<PathBuf> {
+    match value.strip_prefix('$') {
+        Some(name) => std::env::var_os(name).map(PathBuf::from),
+        None => Some(expand_tilde(value)),
     }
 }
 
@@ -581,18 +601,23 @@ mod tests {
             Host strict
                 IdentitiesOnly yes
                 ForwardAgent yes
+                IdentityAgent "~/with space/agent.sock"
                 IdentityFile ~/.ssh/id_strict
             Host socket
                 ForwardAgent /run/agent.sock
             Host *
                 IdentitiesOnly no
+                IdentityAgent none
                 ForwardAgent no
             "#,
         );
         let strict = cfg.resolve("strict");
         assert!(strict.identities_only);
         assert_eq!(strict.forward_agent, ForwardAgent::Yes);
+        let agent = strict.identity_agent.as_deref();
+        assert_eq!(agent, Some("~/with space/agent.sock"));
         let socket = cfg.resolve("socket");
+        assert_eq!(socket.identity_agent.as_deref(), Some("none"));
         assert!(!socket.identities_only);
         let path = ForwardAgent::Socket("/run/agent.sock".into());
         assert_eq!(socket.forward_agent, path);
@@ -600,6 +625,7 @@ mod tests {
         // Handing out the agent must always be a choice.
         let unset = SshConfig::default().resolve("other");
         assert!(!unset.identities_only);
+        assert_eq!(unset.identity_agent, None);
         assert_eq!(unset.forward_agent, ForwardAgent::No);
     }
 

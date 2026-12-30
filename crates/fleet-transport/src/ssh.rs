@@ -98,11 +98,8 @@ impl SshTransport {
     fn forwarded_agent_socket(&self, spec: &ConnectionSpec) -> Option<PathBuf> {
         match &spec.forward_agent {
             ForwardAgent::No => None,
-            ForwardAgent::Yes => self.auth.agent_socket(),
-            ForwardAgent::Socket(s) => match s.strip_prefix('$') {
-                Some(name) => std::env::var_os(name).map(PathBuf::from),
-                None => Some(ssh_config::expand_tilde(s)),
-            },
+            ForwardAgent::Yes => self.auth.agent_socket(spec),
+            ForwardAgent::Socket(s) => ssh_config::agent_socket_path(s),
         }
     }
 
@@ -963,6 +960,7 @@ mod tests {
             user: user.to_string(),
             identity_files: Vec::new(),
             identities_only: false,
+            identity_agent: None,
             forward_agent: ForwardAgent::No,
             proxy_jump: Vec::new(),
             proxy_command: None,

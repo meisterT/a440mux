@@ -457,22 +457,54 @@ mod agent {
     }
 
     #[tokio::test]
+    async fn identity_agent_replaces_the_usual_agent() {
+        let (dir, usual_dir) = (TempDir::new("identity_agent"), TempDir::new("usual_agent"));
+        let (key, usual_key) = (new_key(), new_key());
+        let sock = start_agent(&dir, &[&key]).await;
+        let usual_sock = start_agent(&usual_dir, &[&usual_key]).await;
+        let config = SshConfig::parse(&format!(
+            "Host path\n IdentityAgent {}\nHost usual\n IdentityAgent SSH_AUTH_SOCK\nHost none\n IdentityAgent none\n",
+            sock.display()
+        ));
+        let (key, usual_key) = (seen_as(key.public_key()), seen_as(usual_key.public_key()));
+        for (alias, offered) in [
+            ("path", vec![key]),
+            ("usual", vec![usual_key.clone()]),
+            ("none", vec![]),
+            ("unset", vec![usual_key]),
+        ] {
+            // Refuse the key to see everything that is offered.
+            let mut options = with_key(&new_key());
+            options.password = None;
+            let server = server(options).await;
+            let mut spec = spec(&server, vec![]);
+            spec.identity_agent = config.resolve(alias).identity_agent;
+            let transport = transport(Some(&usual_sock), Script::new([]));
+            assert!(connect(&transport, &spec).await.is_err());
+            assert_eq!(server.log(), offered, "IdentityAgent for {alias}");
+        }
+    }
+
+    #[tokio::test]
     async fn forwards_the_agent_only_where_it_is_turned_on() {
         let dir = TempDir::new("forward");
         let key = new_key();
         let sock = start_agent(&dir, &[&key]).await;
         let config = SshConfig::parse(&format!(
-            "Host yes\n ForwardAgent yes\nHost path\n ForwardAgent {}\nHost no\n ForwardAgent no\n",
+            "Host yes\n ForwardAgent yes\nHost identity\n ForwardAgent yes\n IdentityAgent {0}\nHost path\n ForwardAgent {0}\nHost no\n ForwardAgent no\n",
             sock.display()
         ));
         for (alias, agent, forwarded) in [
             ("yes", Some(sock.as_path()), true),
+            ("identity", Some(Path::new("/nonexistent")), true),
             ("path", None, true),
             ("no", Some(sock.as_path()), false),
         ] {
             let server = server(MockOptions::default()).await;
             let mut spec = spec(&server, vec![]);
-            spec.forward_agent = config.resolve(alias).forward_agent;
+            let resolved = config.resolve(alias);
+            spec.forward_agent = resolved.forward_agent;
+            spec.identity_agent = resolved.identity_agent;
             let transport = transport(agent, Script::new([]));
             let _session = connect(&transport, &spec).await.unwrap();
             tokio::time::sleep(Duration::from_millis(300)).await;

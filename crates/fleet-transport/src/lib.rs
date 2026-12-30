@@ -73,6 +73,9 @@ pub struct ConnectionSpec {
     pub identity_files: Vec<PathBuf>,
     /// Only offer the keys in `identity_files`, even if the agent holds more.
     pub identities_only: bool,
+    /// The agent to use for this host (`IdentityAgent`): a socket path, `$NAME` of a variable
+    /// holding one, `SSH_AUTH_SOCK` for the usual one, or `none`.
+    pub identity_agent: Option<String>,
     pub forward_agent: ForwardAgent,
     pub proxy_jump: Vec<String>,
     pub proxy_command: Option<String>,
@@ -89,6 +92,7 @@ impl From<ResolvedHost> for ConnectionSpec {
             user: r.user,
             identity_files: r.identity_files,
             identities_only: r.identities_only,
+            identity_agent: r.identity_agent,
             forward_agent: r.forward_agent,
             proxy_jump: r.proxy_jump,
             proxy_command: r.proxy_command,
@@ -119,13 +123,19 @@ impl Default for AuthConfig {
 }
 
 impl AuthConfig {
-    pub(crate) fn agent_socket(&self) -> Option<PathBuf> {
+    /// The local agent to use for `spec`'s host, if any.
+    pub(crate) fn agent_socket(&self, spec: &ConnectionSpec) -> Option<PathBuf> {
         if !self.use_agent {
             return None;
         }
-        self.agent_socket
-            .clone()
-            .or_else(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from))
+        match spec.identity_agent.as_deref() {
+            Some(agent) if agent.eq_ignore_ascii_case("none") => None,
+            Some(agent) if agent != "SSH_AUTH_SOCK" => ssh_config::agent_socket_path(agent),
+            _ => self
+                .agent_socket
+                .clone()
+                .or_else(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from)),
+        }
     }
 }
 

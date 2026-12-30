@@ -28,6 +28,7 @@ async fn connects_10_ephemeral_ssh_hosts_and_broadcasts() {
             tags: vec!["test".to_string()],
             identity_files: Vec::new(),
             identities_only: false,
+            identity_agent: None,
             forward_agent: Default::default(),
             proxy_jump: Vec::new(),
             proxy_command: None,
@@ -147,6 +148,7 @@ async fn connects_through_multi_hop_proxy_jump() {
         tags: vec![],
         identity_files: vec![],
         identities_only: false,
+        identity_agent: None,
         forward_agent: Default::default(),
         proxy_jump: vec![
             format!("tester@{}:{}", jump1.addr.ip(), jump1.addr.port()),

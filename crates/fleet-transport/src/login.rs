@@ -224,7 +224,7 @@ impl<'a, H: client::Handler> Login<'a, H> {
         let files = key_files(self.ctx.spec);
 
         #[cfg(unix)]
-        if let Some(sock) = self.ctx.auth.agent_socket()
+        if let Some(sock) = self.ctx.auth.agent_socket(self.ctx.spec)
             && let Ok(mut agent) = AgentClient::connect_uds(&sock).await
             && let Ok(identities) = agent.request_identities().await
         {
